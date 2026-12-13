@@ -77,6 +77,12 @@ For live reads, use an existing [GitHub CLI](https://cli.github.com/) login for 
 
 Use `python3 -IB pr_checks.py` in place of `./oss-triage` if your shell cannot run the launcher. The earlier `oss-triage-checks` command still works.
 
+### No checks showing up?
+
+Look for a run link in the summary. When a workflow on the same commit reports **action required** with zero jobs, a maintainer can inspect it before the author spends time debugging a test that never started. The CLI keeps CI unknown and shows draft and review status separately.
+
+If no matching run is visible, check which workflows apply. After the next run, [verify the jobs your project expects](USAGE.md#when-no-checks-appear).
+
 When the reported base and live branch tip differ, the summary shows both. For example, `base 4106c8e · main now 3bb1453` identifies which revisions to compare. Use `target_sha` in JSON for the current tip. A difference alone can't tell you how many commits a branch is behind.
 
 ## Use it in a script

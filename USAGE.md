@@ -17,6 +17,7 @@ The CLI returns its own JSON object. A PR summary includes `url`, `head`, `base`
 | --- | --- |
 | `RESOLVE_CONFLICT` | GitHub detected a conflict with the base branch. |
 | `CHECK_FAILURE` / `WAIT_CI` / `VERIFY_CI` | Inspect a failed, running or inconclusive check. |
+| `CHECK_WORKFLOW` | Ask a maintainer to inspect an action-required workflow on this head. GitHub reported zero jobs for that suite. |
 | `DRAFT` | The PR is still a draft. |
 | `ADDRESS_CHANGES` | Reviewers requested changes. |
 | `GET_REVIEW` / `REVIEW_REQUESTED` | A review is required. The second value means a request is already outstanding. |
@@ -32,6 +33,21 @@ A null review decision can occur when reviews are optional. A pending review req
 
 The summary reads up to 100 review threads, using only their IDs and resolution flags. Each page of checks must agree on the head, base, rollup, count and summarized review and merge signals. GitHub may change between requests. See the [GitHub PR field definitions](https://docs.github.com/en/graphql/reference/pulls) and [exit codes](README.md#use-it-in-a-script).
 
+### When no checks appear
+
+For an open PR with zero check contexts, the summary and repository scan inspect up to ten check suites on the head commit in the same GraphQL read. For each workflow, the highest visible pull request run number and attempt take precedence. A completed `pull_request` run with `ACTION_REQUIRED` and zero check runs adds a link. The CLI does not infer why GitHub requested action or whether anyone should approve a run.
+
+GitHub can omit the direct PR association for a fork. The link is evidence about the commit. If several PRs share that commit, verify the target on GitHub. An explicit link to a different PR is excluded. A partial suite list or ambiguous association leaves workflow coverage unknown.
+
+The JSON field `workflow_actions` lists the matching runs as objects with `url` and `attempt`. Text shows the first link and the count of any others. An empty list means there is no recommendation, including when check contexts already exist. A null value means the evidence is incomplete. CI with no rollup stays `UNKNOWN` and the summary exits 2. In the queue, a run that needs attention takes priority over finishing a draft. Review feedback remains actionable alongside the run.
+
+After someone acts, use the CI-only command to verify the **current** head and the jobs expected by that project. For example, these two projects used different job names in the December 13, 2026 snapshot. Replace the example PR and SHA with the ones you want to check. Review the current matrix before reusing these requirements.
+
+```sh
+./oss-triage pr 'akhenry/openmct-yamcs#563' --sha 6e8268cafa194558a0de18c5f46415d48831b045 --expect-prefix 'build (' 1 --require lint
+./oss-triage pr 'litestar-org/polyfactory#952' --sha 7c86f53ab07e4392ea10baeb600f1d9013641dea --expect-prefix 'test (3.9,' 3 --require test_success
+```
+
 ## Repository scan
 
 ```sh
@@ -42,7 +58,7 @@ The summary reads up to 100 review threads, using only their IDs and resolution 
 Use `OWNER/REPO` or `--demo`. The scan walks the newest open PRs by creation time, eight per page. `--limit` accepts 1–100 and defaults to 50. The result has `repository`, `demo`, `total`, `scanned`, `truncated`, `annotations_partial`, CI `counts` by PR, `items`, `shared_issues` and `shared_failures`. A truncated scan covers only the reported prefix. A second read checks the open total, ordered numbers, heads, base revisions and live targets. A changed queue yields an error without items. CI and reviews can still change during a scan.
 
 - Each item includes the PR summary plus `number`, `title`, `issues`, `failures`, `partial`, `next_actor` and `next_step`. The suggested actor is the author, reviewer, maintainer, an investigator or CI. No role is assigned. A conflict, draft or open review thread can take priority over a shared failure. See `actions` for all detected signals.
-- Each PR covers up to 100 checks, 100 review threads and ten closing issue references. Look for `checks`, `threads` or `issues` in `partial`. A partial set of successful checks never returns PASS. Use the single PR command to page through up to 1,000 checks.
+- Each PR covers up to 100 checks, 100 review threads and ten closing issue references. Look for `checks`, `threads`, `issues` or `workflows` in `partial`. The last value means workflow evidence for an empty check panel was incomplete. A partial set of successful checks never returns PASS. Use the single PR command to page through up to 1,000 checks.
 - `shared_issues` groups distinct PRs that GitHub links to the same issue for closure. A mention in prose can be missed. Compare implementations before treating them as duplicates.
 - `failures` lists CheckRuns with the FAILURE conclusion. Counts also include cancelled jobs, timeouts and classic statuses. For grouping, the CLI compares up to three annotations on each of the first 100 distinct failed runs in batches of 20. Missing run nodes or results beyond those limits set `annotations_partial`. Exact matching failure messages after trimming yield a group with a safe `label`, PR numbers and one job example per PR. Plain process exit codes are ignored. Confirm the cause using the linked jobs. An empty group list does not rule out shared causes.
 
@@ -51,6 +67,8 @@ For example, the demo includes `{"url":"https://github.com/example/widgets/issue
 Exit 2 indicates an action or partial coverage. Exit 0 includes an empty queue. Exit 1 indicates invalid input, a failed read or inconsistent data. For example, `./oss-triage repo owner --json` returns `{"error":"INVALID_REPO","message":"Use OWNER/REPO."}` without a live call.
 
 ## Compare two reports
+
+For empty check panels, `diff` compares `workflow_actions` as pairs of run ID and attempt number. Missing coverage, including older summaries without this evidence, limits the comparison. A disappearing link alone cannot confirm a successful run.
 
 Use `diff BEFORE AFTER` to compare saved CLI JSON. The first report is the baseline. The command never calls GitHub or writes a file. The shell redirection in this example creates the files. Choose unused names in a private directory. Saving a report can return 2 with useful JSON when a PR needs attention.
 

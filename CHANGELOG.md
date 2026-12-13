@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.0 — local candidate
+
+- On open PRs with no checks, `brief` and `repo` can identify a GitHub Actions run on the same head that ended with `ACTION_REQUIRED` and zero jobs. CI stays unknown. Inspect the run before deciding what to do.
+- Compare run IDs and attempts in saved reports with `diff`. Incomplete workflow evidence on an empty check panel limits the comparison. The CI-only command keeps its original query and exit codes.
+
 ## 0.5.0 — local candidate
 
 - Compare two saved summaries, repository scans or CI-only reports with `diff BEFORE AFTER`. Use `-` for one piped input or `diff --demo` to try it offline.

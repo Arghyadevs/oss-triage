@@ -9,7 +9,7 @@ import sys
 import unicodedata
 from collections import Counter, defaultdict
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 PROGRAM = "oss-triage-checks" if os.path.basename(sys.argv[0]) == "oss-triage-checks" else "oss-triage"
 MAX_PAGES = 10
 QUERY = """query PRChecks($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
@@ -48,7 +48,15 @@ BRIEF_FIELDS = BASE_FIELDS + """ state isDraft
         pageInfo { hasNextPage }
         nodes { id isResolved }
       }"""
-BRIEF_QUERY = QUERY.replace("headRefOid", BRIEF_FIELDS, 1)
+SUITE_FIELDS = """checkSuites(first: 10) {
+    totalCount nodes {
+      status conclusion checkRuns(first: 1) { totalCount }
+      matchingPullRequests(first: 1) { totalCount nodes { url } }
+      workflowRun { event runNumber runAttempt url workflow { id } }
+    }
+  }"""
+BRIEF_QUERY = QUERY.replace("headRefOid", BRIEF_FIELDS, 1).replace(
+    "statusCheckRollup", SUITE_FIELDS + " statusCheckRollup", 1)
 QUEUE_PAGE = 8
 QUEUE_QUERY = """query OpenPRs($owner: String!, $repo: String!, $size: Int!, $cursor: String) {
   repository(owner: $owner, name: $repo) {
@@ -64,7 +72,7 @@ PINS_QUERY = QUEUE_QUERY.replace("FIELDS", BASE_FIELDS)
 QUEUE_QUERY = QUEUE_QUERY.replace("FIELDS", BRIEF_FIELDS + """
     title
     closingIssuesReferences(first: 10) { totalCount nodes { url } }
-    commits(last: 1) { nodes { commit { oid statusCheckRollup {
+    commits(last: 1) { nodes { commit { oid """ + SUITE_FIELDS + """ statusCheckRollup {
       state contexts(first: 100) {
         totalCount pageInfo { hasNextPage }
         nodes {
@@ -191,6 +199,58 @@ def base_info(pr):
     return dict(base=base, base_sha=oid, target_sha=target)
 
 
+def run_url(pr_url, url):
+    prefix = pr_url.rsplit("/pull/", 1)[0] + "/actions/runs/"
+    return re.fullmatch(re.escape(prefix) + r"([1-9][0-9]{0,19})", url, re.IGNORECASE | re.ASCII)
+
+
+def workflow_actions(pr):
+    """Find workflow evidence on this commit. Fork runs can lack a direct PR link."""
+    commit = pr["commits"]["nodes"][0]["commit"]
+    rollup = commit["statusCheckRollup"]
+    if pr["state"] != "OPEN" or (rollup and rollup["contexts"]["totalCount"]):
+        return []
+    suites = commit.get("checkSuites")
+    if suites is None:
+        return None
+    total, nodes = suites["totalCount"], suites["nodes"]
+    validate(natural(total) and isinstance(nodes, list) and len(nodes) == min(total, 10))
+    if total > len(nodes):
+        return None  # A newer attempt could be outside this page.
+    latest, seen = {}, set()
+    for suite in nodes:
+        run = suite["workflowRun"]
+        if run is None or run["event"] != "pull_request":
+            continue
+        refs = suite["matchingPullRequests"]
+        count, links = refs["totalCount"], refs["nodes"]
+        validate(natural(count) and isinstance(links, list) and len(links) == min(1, count))
+        if count > 1:
+            return None
+        if count and links[0]["url"].lower() != pr["url"].lower():
+            continue
+        workflow = run["workflow"]["id"]
+        number, attempt = run["runNumber"], run["runAttempt"]
+        validate(printable(workflow) and natural(number) and number > 0 and natural(attempt) and attempt > 0)
+        rank = (number, attempt)
+        if (workflow, rank) in seen:
+            return None
+        seen.add((workflow, rank))
+        if workflow not in latest or rank > latest[workflow][0]:
+            latest[workflow] = (rank, suite)
+    actions = []
+    for (_, attempt), suite in latest.values():
+        jobs = suite["checkRuns"]["totalCount"]
+        validate(natural(jobs))
+        if (suite["status"] == "COMPLETED" and suite["conclusion"] == "ACTION_REQUIRED"
+                and jobs == 0):
+            url = suite["workflowRun"]["url"]
+            validate(run_url(pr["url"], url))
+            actions.append(dict(url=url, attempt=attempt))
+    validate(len({a["url"].lower() for a in actions}) == len(actions))
+    return sorted(actions, key=lambda a: a["url"])
+
+
 def pr_context(pr):
     """The context is pinned alongside the head and checked across every page."""
     state, draft = pr["state"], pr["isDraft"]
@@ -203,7 +263,8 @@ def pr_context(pr):
     validate(review in (None, "APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED"))
     return dict(base_info(pr), state=state, draft=draft, mergeable=merge,
                 merge_state=merge_state, review=review, review_requests=requested,
-                unresolved_threads=unresolved_count(pr["reviewThreads"]))
+                unresolved_threads=unresolved_count(pr["reviewThreads"]),
+                workflow_actions=workflow_actions(pr))
 
 
 def brief_report(ci, context):
@@ -217,9 +278,12 @@ def brief_report(ci, context):
             actions.append("RESOLVE_CONFLICT")
         if context["target_sha"] is None:
             actions.append("VERIFY_BASE")
-        if ci["decision"] != "PASS":
-            actions.append({"WAIT": "WAIT_CI", "FAIL": "CHECK_FAILURE",
-                            "UNKNOWN": "VERIFY_CI"}[ci["decision"]])
+        if context.get("workflow_actions"):
+            actions.append("CHECK_WORKFLOW")
+        if ci["decision"] in ("WAIT", "FAIL"):
+            actions.append("WAIT_CI" if ci["decision"] == "WAIT" else "CHECK_FAILURE")
+        elif ci["decision"] == "UNKNOWN" and not context.get("workflow_actions"):
+            actions.append("VERIFY_CI")
         if context["draft"]:
             actions.append("DRAFT")
         if context["unresolved_threads"] is None:
@@ -267,6 +331,16 @@ def base_label(data):
     return f" | base {base[:width]} · {data['base'][:40]} now {target[:width]}"
 
 
+def workflow_label(item):
+    runs = item.get("workflow_actions")
+    if not runs:
+        return ""
+    first = runs[0]
+    more = f" (+{len(runs) - 1} more)" if len(runs) > 1 else ""
+    return (f"Action required on this head · 0 jobs · attempt {first['attempt']} · "
+            f"{first['url']}{more}")
+
+
 def brief_line(data):
     def short(value):
         return value if len(value) <= 40 else value[:39] + "…"
@@ -278,6 +352,7 @@ def brief_line(data):
         "CHECK_FAILURE": "Check " + short(failure) if failure else "Inspect failed CI",
         "WAIT_CI": "Wait for CI",
         "VERIFY_CI": "Verify incomplete checks",
+        "CHECK_WORKFLOW": "Maintainer to inspect workflow · " + workflow_label(data),
         "DRAFT": "Draft PR",
         "GET_REVIEW": "Get a review",
         "REVIEW_REQUESTED": "Review already requested",
@@ -298,6 +373,8 @@ def brief_line(data):
     counts = data["counts"]
     total = sum(counts.values())
     jobs = f"{counts['PASS']}/{total} passed" if total else "no checks reported"
+    if data.get("workflow_actions", []) is None:
+        jobs += ", incomplete workflow evidence"
     for kind in ("skipped", "neutral"):
         if data[kind]:
             jobs += f", {data[kind]} {kind}"
@@ -477,7 +554,7 @@ def queue_pins(prs):
 def next_step(item):
     """Route evidence to someone who can check it, without guessing permissions."""
     actions = item["actions"]
-    if item["draft"]:
+    if item["draft"] and "CHECK_WORKFLOW" not in actions:
         return "author", "Finish draft"
     if "VERIFY_BASE" in actions:
         return "maintainer", "Verify target branch"
@@ -485,6 +562,8 @@ def next_step(item):
         return "author", "Resolve conflicts"
     if "ADDRESS_CHANGES" in actions or "CHECK_THREADS" in actions:
         return "author", "Check review feedback"
+    if "CHECK_WORKFLOW" in actions:
+        return "maintainer", "Inspect workflow on this head"
     if item["ci"] == "FAIL":
         return "investigator", "Inspect failed checks"
     if item["ci"] == "WAIT":
@@ -528,6 +607,8 @@ def queue_item(pr):
     if gaps and ci["decision"] == "PASS":
         ci["decision"] = "UNKNOWN"
     item = brief_report(ci, pr_context(pr))
+    if item["workflow_actions"] is None:
+        gaps.append("workflows")
     if item["unresolved_threads"] is None:
         gaps.append("threads")
     refs = pr["closingIssuesReferences"]
@@ -670,6 +751,8 @@ def render_queue(data):
         failed = " " + item["first_failure"][:40] if item["first_failure"] else ""
         print(f"  CI {item['ci']}{failed} · {item['merge_state']} | {item['next_actor']} · "
               f"{item['next_step']}{base_label(item)}{gaps}")
+        if item.get("workflow_actions"):
+            print("  " + workflow_label(item))
 
 
 # Diff two saved reports locally. Restrict output to the fields below, never copy
@@ -763,7 +846,23 @@ def summary_signals(item, limits):
         limits.add("incomplete review threads")
     else:
         validate(natural(item["unresolved_threads"]))
-    return {k: item[k] for k in SUMMARY_FIELDS if k != "target_sha" or k in item}
+    fields = {k: item[k] for k in SUMMARY_FIELDS if k != "target_sha" or k in item}
+    runs = item.get("workflow_actions")
+    if runs is None:
+        if item["state"] == "OPEN" and not sum(item["counts"].values()):
+            limits.add("workflow evidence unavailable")
+    else:
+        validate(isinstance(runs, list) and len(runs) <= 10)
+        validate(not runs or (item["state"] == "OPEN" and not sum(item["counts"].values())))
+        pairs = {}
+        for run in runs:
+            match = run_url(item["url"], run["url"])
+            validate(match and natural(run["attempt"]) and run["attempt"] > 0)
+            uid = int(match[1])
+            validate(uid not in pairs)
+            pairs[uid] = run["attempt"]
+        fields["workflow_actions"] = [[uid, pairs[uid]] for uid in sorted(pairs)]
+    return fields
 
 
 def report_side(data):
@@ -804,7 +903,7 @@ def report_side(data):
         if mode == "repo":
             validate(type(item["number"]) is int and item["number"] == n and item["state"] == "OPEN")
             validate(isinstance(item["partial"], list))
-            validate(all(gap in ("checks", "issues", "threads") for gap in item["partial"]))
+            validate(all(gap in ("checks", "issues", "threads", "workflows") for gap in item["partial"]))
             validate_issues(item["issues"])
             fields["issues"] = sorted(item["issues"])
             jobs = job_map(item["failures"], failed_only=True)
@@ -874,6 +973,10 @@ def format_change(key, values):
     before, after = values["before"], values["after"]
     if key == "counts":
         return ", ".join(f"{k.lower()} {before[k]} → {after[k]}" for k in ORDER if before[k] != after[k])
+    if key == "workflow_actions":
+        def runs(values):
+            return ", ".join(f"run {uid} attempt {n}" for uid, n in values) or "none observed"
+        return f"action required on head {runs(before)} → {runs(after)}"
     label = {"base_sha": "base SHA", "target_sha": "target SHA", "ci": "CI",
              "merge_state": "merge", "mergeable": "mergeability", "review_requests": "requests",
              "unresolved_threads": "open threads"}.get(key, key.replace("_", " "))

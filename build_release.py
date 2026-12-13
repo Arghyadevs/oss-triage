@@ -33,6 +33,7 @@ FILES = (
     "test_diff.py",
     "test_queue.py",
     "test_release.py",
+    "test_workflows.py",
 )
 
 
