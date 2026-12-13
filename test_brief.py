@@ -1,0 +1,207 @@
+"""One-line PR triage, with no live GitHub calls."""
+import contextlib
+import io
+import json
+import unittest
+from unittest.mock import patch
+
+import pr_checks as cli
+from test_checks import SHA, URL, invoke, job, page
+
+REF = "example/widgets#7"
+
+
+def response(*nodes, meta=None, **kwargs):
+    result = page(*nodes, **kwargs)
+    fields = dict(baseRefName="main", baseRefOid="b" * 40, state="OPEN", isDraft=False,
+                  mergeable="MERGEABLE", reviewDecision="APPROVED", mergeStateStatus="CLEAN",
+                  reviewRequests={"totalCount": 0}, reviewThreads=threads())
+    fields.update(meta or {})
+    result["repository"]["pullRequest"].update(fields)
+    return result
+
+
+def threads(*resolved, more=False):
+    return dict(totalCount=len(resolved) + int(more), pageInfo={"hasNextPage": more},
+                nodes=[dict(id=str(i), isResolved=flag) for i, flag in enumerate(resolved)])
+
+
+class BriefTests(unittest.TestCase):
+    def brief(self, *pages, args=(REF,)):
+        with patch.object(cli, "graphql", side_effect=pages) as api:
+            status, data = invoke(*args)
+        self.calls = api.call_args_list
+        return status, data
+
+    def test_conflicting_and_review_required_despite_green_ci(self):
+        data = response(job(), meta=dict(mergeable="CONFLICTING", reviewDecision="REVIEW_REQUIRED"))
+        code, r = self.brief(data, args=(URL, "--sha", SHA))
+        self.assertEqual((code, r["head"], r["ci"]), (2, SHA, "PASS"))
+        self.assertEqual(r["actions"], ["RESOLVE_CONFLICT", "GET_REVIEW"])
+        self.assertEqual(len(self.calls), 1)
+        query = self.calls[0].args[0]
+        self.assertTrue(all(name in query for name in ["mergeable", "reviewDecision", "baseRefOid"]))
+        self.assertNotIn("mutation", query.lower())
+        with patch.object(cli, "graphql", return_value=data):
+            self.assertEqual(invoke("pr", REF)[0], 0)  # Legacy CI-only contract.
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(cli.main([REF]), 2)
+        self.assertEqual(len(out.getvalue().splitlines()), 1)
+        for bit in (REF, SHA[:7], "1/1", "conflict", "review"):
+            self.assertIn(bit, out.getvalue())
+
+    def test_repo_named_pull_and_unsettled_rollup(self):
+        data = response(job(), state="PENDING")
+        data["repository"]["pullRequest"]["url"] = "https://github.com/example/pull/pull/7"
+        with patch.object(cli, "graphql", return_value=data):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(cli.main(["example/pull#7"]), 2)
+        self.assertTrue(out.getvalue().startswith("example/pull#7 @aaaaaaa"))
+        self.assertIn("rollup pending", out.getvalue())
+        self.assertIn("Wait for CI", out.getvalue())
+
+    def test_stable_pages_keep_a_late_failure(self):
+        code, r = self.brief(response(job(), total=2, after="next", state="FAILURE"),
+                             response(job("end-to-end", "FAILURE", "two"), total=2, state="FAILURE"))
+        self.assertEqual((code, r["actions"], r["first_failure"]), (2, ["CHECK_FAILURE"], "end-to-end"))
+        self.assertEqual((len(self.calls), self.calls[1].args[1]["cursor"]), (2, "next"))
+
+    def test_no_reported_blockers_does_not_claim_merge_ready(self):
+        code, r = self.brief(response(job()))
+        self.assertEqual((code, r["actions"], r["ci"]), (0, [], "PASS"))
+        self.assertNotIn("ready", json.dumps(r).lower())
+
+    def test_green_approved_and_blocked_is_distinct_from_clean(self):
+        # Same review and conflict status, different GitHub merge state.
+        blocked = response(job(), meta=dict(mergeStateStatus="BLOCKED"))
+        code, report = self.brief(blocked)
+        self.assertEqual((code, report["actions"]), (2, ["MERGE_BLOCKED"]))
+        self.assertEqual((report["merge_state"], report["ci"]), ("BLOCKED", "PASS"))
+        self.assertIn("blocked", cli.brief_line(report))
+        query = self.calls[0].args[0]
+        for key in ("mergeStateStatus", "reviewThreads", "reviewRequests", "isResolved"):
+            self.assertIn(key, query)
+        with patch.object(cli, "graphql", return_value=blocked):
+            self.assertEqual(invoke("pr", REF)[0], 0)
+        self.assertNotIn("reviewThreads", cli.QUERY)
+
+    def test_unresolved_threads_are_independent_of_merge_block(self):
+        for state in ("CLEAN", "BLOCKED"):
+            with self.subTest(state=state):
+                code, report = self.brief(response(job(), meta=dict(
+                    mergeStateStatus=state, reviewThreads=threads(False, True, False))))
+                self.assertEqual((code, report["unresolved_threads"]), (2, 2))
+                self.assertIn("CHECK_THREADS", report["actions"])
+                self.assertIn("2 unresolved", cli.brief_line(report))
+                self.assertEqual("MERGE_BLOCKED" in report["actions"], state == "BLOCKED")
+
+    def test_requested_review_does_not_prompt_another_request(self):
+        code, report = self.brief(response(job(), meta=dict(
+            reviewDecision="REVIEW_REQUIRED", reviewRequests={"totalCount": 1},
+            mergeable="CONFLICTING", mergeStateStatus="DIRTY")))
+        self.assertEqual((code, report["actions"]), (2, ["RESOLVE_CONFLICT", "REVIEW_REQUESTED"]))
+        self.assertIn("already requested", cli.brief_line(report))
+        self.assertEqual(report["review_requests"], 1)
+
+    def test_partial_or_invalid_threads_never_pass(self):
+        code, report = self.brief(response(job(), meta=dict(
+            reviewThreads=threads(*([True] * 100), more=True))))
+        self.assertEqual((code, report["actions"]), (2, ["VERIFY_THREADS"]))
+        self.assertIsNone(report["unresolved_threads"])
+        duplicate = threads(True, True)
+        duplicate["nodes"][1]["id"] = "0"
+        for meta in [dict(reviewThreads=threads(1)), dict(reviewThreads=duplicate),
+                     dict(reviewThreads=dict(threads(True), totalCount=2)),
+                     dict(reviewRequests={"totalCount": False}), dict(mergeStateStatus=None)]:
+            with self.subTest(meta=meta):
+                self.assertEqual(self.brief(response(job(), meta=meta))[0], 1)
+
+    def test_other_merge_states_need_verification(self):
+        for state in ["BEHIND", "HAS_HOOKS", "UNSTABLE", "UNKNOWN", "FUTURE_STATE"]:
+            code, report = self.brief(response(job(), meta={"mergeStateStatus": state}))
+            self.assertEqual(code, 2)
+            self.assertIn("CHECK_BASE" if state == "BEHIND" else "VERIFY_MERGE_STATE",
+                          report["actions"])
+
+    def test_review_signals_cannot_change_between_pages(self):
+        for changes in [dict(mergeStateStatus="BLOCKED"), dict(reviewRequests={"totalCount": 1}),
+                        dict(reviewThreads=threads(False))]:
+            code, r = self.brief(response(job(), total=2, after="x"),
+                                 response(job(uid="next"), total=2, meta=changes))
+            self.assertEqual((code, r["error"]), (1, "INCOMPLETE"))
+
+    def test_actionable_and_uncertain_results(self):
+        for meta, action in [
+            ({"reviewDecision": None}, "VERIFY_REVIEWS"),
+            ({"reviewDecision": "CHANGES_REQUESTED"}, "ADDRESS_CHANGES"),
+            ({"mergeable":"UNKNOWN"}, "VERIFY_CONFLICTS"),
+            ({"isDraft":True}, "DRAFT"),
+            ({"state":"CLOSED"}, "CLOSED"),
+            ({"state":"MERGED"}, "MERGED"),
+        ]:
+            with self.subTest(meta=meta):
+                code, r = self.brief(response(job(), meta=meta))
+                self.assertEqual((code, r["actions"]), (2, [action]))
+
+    def test_pending_fail_skipped_and_empty(self):
+        for nodes, rollup, expected in [
+            ([job("unit", "FAILURE")], "FAILURE", "CHECK_FAILURE"),
+            ([job(status="QUEUED", result=None)], "PENDING", "WAIT_CI"),
+            ([job(result="SKIPPED")], "SUCCESS", "VERIFY_CI"),
+            ([], None, "VERIFY_CI"),
+            ([job()], "PENDING", "WAIT_CI"),
+        ]:
+            with self.subTest(rollup=rollup):
+                code, r = self.brief(response(*nodes, state=rollup))
+                self.assertEqual((code, r["actions"]), (2, [expected]))
+                if expected == "CHECK_FAILURE":
+                    self.assertEqual(r["first_failure"], "unit")
+
+    def test_changed_branch_review_or_head_cannot_be_mixed(self):
+        for changes in [dict(baseRefOid="e"*40), dict(baseRefName="dev"),
+                        dict(mergeable="UNKNOWN"), dict(reviewDecision=None), dict(isDraft=True)]:
+            with self.subTest(changes=changes):
+                code, r = self.brief(response(job(), total=2, after="x"),
+                                     response(job(uid="next"), total=2, meta=changes))
+                self.assertEqual((code, r["error"]), (1, "INCOMPLETE"))
+                self.assertNotIn("actions", r)
+        code, r = self.brief(response(job()), args=(REF, "--sha", "b"*7))
+        self.assertEqual((code, r["error"]), (3, "HEAD_MOVED"))
+        self.assertEqual(len(self.calls), 1)
+
+    def test_incomplete_fields_never_leak_raw_input_or_pass(self):
+        for changes in [dict(isDraft=0), dict(mergeable="MAYBE"), dict(baseRefOid=None),
+                        dict(reviewDecision="NEW_VALUE"), dict(baseRefName="main\nsecret")]:
+            code, r = self.brief(response(job(),meta=changes))
+            self.assertEqual(code, 1)
+            self.assertNotIn("secret", json.dumps(r))
+        data=response(job())
+        del data["repository"]["pullRequest"]["reviewDecision"]
+        self.assertEqual(self.brief(data)[0], 1)
+
+    def test_offline_demo_json_and_validation_before_io(self):
+        with patch.object(cli, "graphql", side_effect=AssertionError):
+            code, r = invoke("--demo")
+            self.assertEqual((code,r["ci"],r["demo"]), (2,"PASS",True))
+            self.assertIn("RESOLVE_CONFLICT", r["actions"])
+            for args in [(REF, "--demo"), (REF, "--sha", "???"), ("https://github.com.evil/example/widgets/pull/7",)]:
+                self.assertEqual(invoke(*args)[0], 1)
+
+    def test_machine_format_after_target_and_long_failure_name(self):
+        data = response(job("unit" * 200, "FAILURE"), state="FAILURE")
+        with patch.object(cli, "graphql", return_value=data):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(cli.main([REF,"--json"]),2)
+            self.assertEqual(json.loads(out.getvalue())["first_failure"],"unit"*200)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(cli.main([REF]),2)
+            self.assertIn("unit", out.getvalue())
+            self.assertLess(len(out.getvalue()),160)
+
+
+if __name__ == "__main__":
+    unittest.main()

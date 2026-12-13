@@ -1,0 +1,66 @@
+# oss-triage
+
+**Your PR has green checks. What still needs attention?**
+
+Read the current commit, CI, review requests, open discussions and merge status in one line. Works with Python 3.9+ and your existing GitHub CLI login. No Python packages to install.
+
+```sh
+./oss-triage 'python/cpython#163314'
+```
+
+```text
+python/cpython#163314 @e5f3517 | CI 59/59 passed | Check 1 unresolved thread · Merge blocked on GitHub
+```
+
+On December 13, 2026, [that commit](https://github.com/python/cpython/pull/163314) had approval and 59 successful checks. GitHub still reported a block. The open thread was worth reading. The data did not identify the cause of the block.
+
+## Try it offline
+
+From the project folder, run this example without a GitHub account.
+
+```sh
+python3 -IB pr_checks.py --demo
+```
+
+```text
+[DEMO] example/widgets#7 @1111111 | CI 4/4 passed | Resolve conflicts with main · Review already requested
+```
+
+The demo exits **2** on purpose. Resolve the conflict first. Someone has already requested a review.
+
+## Check your PR
+
+For live reads, use an existing [GitHub CLI](https://cli.github.com/) login for github.com. Pass a PR link or a quoted `owner/repo#number`.
+
+```sh
+./oss-triage doctor
+./oss-triage https://github.com/litestar-org/polyfactory/pull/945
+```
+
+Use `python3 -IB pr_checks.py` in place of `./oss-triage` if your shell cannot run the launcher. The earlier `oss-triage-checks` command still works.
+
+## Use it in a script
+
+Pin the full head SHA to avoid acting on a different revision. A new push produces `HEAD_MOVED` and stops the check.
+
+```sh
+./oss-triage 'python/cpython#163314' --json \
+  --sha e5f35174a183b38a9fb2655e6c1ef1f9beb6b895
+```
+
+| Exit | What to do with a PR summary |
+| --- | --- |
+| 0 | No issues detected in the returned signals. Confirm repository rules on GitHub. |
+| 1 | Check the error. The input, connection or returned data needs attention. |
+| 2 | Read `actions`. The PR may need work, be waiting on someone else, or be closed. |
+| 3 | The head changed. Decide whether to inspect the new commit. |
+
+A summary cannot authorize a merge. GitHub may enforce additional rules or test a different merge commit. If there are more than 100 review threads, the unresolved count is unknown. The separate `pr` command checks **CI only**.
+
+## What leaves your machine
+
+Live checks send read-only GraphQL queries to GitHub through `gh`. The CLI never posts comments, reruns jobs, pushes code or sends telemetry. Treat output from private repositories as sensitive.
+
+[Command reference](USAGE.md) · [Contributing and tests](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Agent integration](integrations/oss-triage-checks/SKILL.md)
+
+Maintained by [Liang Hu](https://github.com/LarryHu0217). [MIT](LICENSE). The [browser tool](https://larryhu0217.github.io/LarryHu0217/oss-triage/) is a separate release.
