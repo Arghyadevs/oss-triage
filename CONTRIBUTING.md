@@ -19,7 +19,7 @@ From the project root, run
 python3 -B -m unittest discover -v
 ```
 
-No sign-in, network access or additional packages are required. The tests use synthetic PRs. Start with a failing regression in `test_brief.py` for summary behavior or `test_checks.py` for CI-only behavior.
+No sign-in, network access or additional packages are required. The tests use synthetic PRs. Start with a failing regression in `test_brief.py` for summary behavior, `test_queue.py` for repository scans or `test_checks.py` for CI-only behavior.
 
 ## Verify a source release
 
@@ -29,7 +29,7 @@ The builder packages only files listed in `build_release.py`, using fixed timest
 
 ## Review checklist
 
-- Keep live reads limited to the requested pull request and the existing GitHub CLI identity.
+- Keep live reads limited to the requested PR or repository and the existing GitHub CLI identity. Keep raw annotations out of output.
 - Test the success case and the corresponding missing or inconsistent data case.
 - Preserve head verification across pages and CI-only exit codes.
 - Explain the evidence behind an action. Avoid inferring who caused a failure or which rule blocked a merge.

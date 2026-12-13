@@ -2,7 +2,7 @@
 
 **Your PR has green checks. What still needs attention?**
 
-Read the current commit, CI, review requests, open discussions and merge status in one line. Works with Python 3.9+ and your existing GitHub CLI login. No Python packages to install.
+Check one revision or scan a repository for repeated CI failures, related PRs and who could help next. Read-only, with Python 3.9+ and your existing GitHub CLI login. No Python packages to install.
 
 ```sh
 ./oss-triage 'python/cpython#163314'
@@ -28,6 +28,23 @@ python3 -IB pr_checks.py --demo
 
 The demo exits **2** on purpose. Resolve the conflict first. Someone has already requested a review.
 
+## Triage a repository
+
+```sh
+./oss-triage repo --demo
+./oss-triage repo litestar-org/polyfactory --limit 50
+```
+
+The offline example starts with the two comparisons worth making first.
+
+```text
+[DEMO] example/widgets | 4/4 open | 2 fail · 0 wait · 0 unknown · 2 pass
+  Matching failure annotation · #10 #9
+  Compare #10 #8 · https://github.com/example/widgets/issues/5
+```
+
+Check the shared CI failure once, then compare the two fixes linked to issue #5. Each PR also has its own head, status and suggested next step. Use `--json` for job links and the full list of signals. The scan covers the newest 50 open PRs by default, up to 100. Groups only describe the scanned PRs.
+
 ## Check your PR
 
 For live reads, use an existing [GitHub CLI](https://cli.github.com/) login for github.com. Pass a PR link or a quoted `owner/repo#number`.
@@ -38,6 +55,8 @@ For live reads, use an existing [GitHub CLI](https://cli.github.com/) login for 
 ```
 
 Use `python3 -IB pr_checks.py` in place of `./oss-triage` if your shell cannot run the launcher. The earlier `oss-triage-checks` command still works.
+
+When the reported base and live branch tip differ, the summary shows both. For example, `base 4106c8e · main now 3bb1453` identifies which revisions to compare. Use `target_sha` in JSON for the current tip. A difference alone can't tell you how many commits a branch is behind.
 
 ## Use it in a script
 
@@ -59,7 +78,7 @@ A summary cannot authorize a merge. GitHub may enforce additional rules or test 
 
 ## What leaves your machine
 
-Live checks send read-only GraphQL queries to GitHub through `gh`. The CLI never posts comments, reruns jobs, pushes code or sends telemetry. Treat output from private repositories as sensitive.
+Live checks send read-only GraphQL queries to GitHub through `gh`. The CLI never posts comments, reruns jobs, pushes code or sends telemetry. Repository scans compare failure annotations in memory and omit the raw messages from output. Treat private PR titles, check names and links as sensitive.
 
 [Command reference](USAGE.md) · [Contributing and tests](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Agent integration](integrations/oss-triage-checks/SKILL.md)
 

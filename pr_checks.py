@@ -1,4 +1,4 @@
-"""Read-only, head-pinned GitHub CI snapshots. Python 3.9+, standard library."""
+"""Read-only GitHub PR and repository triage. Python 3.9+, standard library."""
 import argparse
 import json
 import os
@@ -6,9 +6,9 @@ import re
 import subprocess
 import sys
 import unicodedata
-from collections import Counter
+from collections import Counter, defaultdict
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 PROGRAM = "oss-triage-checks" if os.path.basename(sys.argv[0]) == "oss-triage-checks" else "oss-triage"
 MAX_PAGES = 10
 QUERY = """query PRChecks($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
@@ -38,16 +38,47 @@ QUERY = """query PRChecks($owner: String!, $repo: String!, $number: Int!, $curso
     }
   }
 }"""
-BRIEF_QUERY = QUERY.replace(
-    "headRefOid", """headRefOid baseRefName baseRefOid state isDraft
+BASE_FIELDS = "headRefOid baseRefName baseRefOid baseRef { target { oid } }"
+BRIEF_FIELDS = BASE_FIELDS + """ state isDraft
       mergeable mergeStateStatus reviewDecision
       reviewRequests(first: 1) { totalCount }
       reviewThreads(first: 100) {
         totalCount
         pageInfo { hasNextPage }
         nodes { id isResolved }
-      }""", 1
-)
+      }"""
+BRIEF_QUERY = QUERY.replace("headRefOid", BRIEF_FIELDS, 1)
+QUEUE_PAGE = 8
+QUEUE_QUERY = """query OpenPRs($owner: String!, $repo: String!, $size: Int!, $cursor: String) {
+  repository(owner: $owner, name: $repo) {
+    nameWithOwner
+    pullRequests(states: OPEN, first: $size, after: $cursor,
+                 orderBy: {field: CREATED_AT, direction: DESC}) {
+      totalCount pageInfo { hasNextPage endCursor }
+      nodes { number url FIELDS }
+    }
+  }
+}"""
+PINS_QUERY = QUEUE_QUERY.replace("FIELDS", BASE_FIELDS)
+QUEUE_QUERY = QUEUE_QUERY.replace("FIELDS", BRIEF_FIELDS + """
+    title
+    closingIssuesReferences(first: 10) { totalCount nodes { url } }
+    commits(last: 1) { nodes { commit { oid statusCheckRollup {
+      state contexts(first: 100) {
+        totalCount pageInfo { hasNextPage }
+        nodes {
+          __typename
+          ... on CheckRun { id name status conclusion detailsUrl }
+          ... on StatusContext { id context state targetUrl }
+        }
+      }
+    } } } }
+""")
+ANNOTATIONS_QUERY = """query Failures($ids: [ID!]!) {
+  nodes(ids: $ids) { ... on CheckRun {
+    id annotations(first: 3) { totalCount nodes { annotationLevel message } }
+  } }
+}"""
 VIEWER = "query Viewer { viewer { login } }"
 REPO = r"([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)"
 NUMBER = r"([1-9][0-9]{0,9})"
@@ -89,14 +120,20 @@ def resolve(target):
 
 
 def graphql(query, variables):
-    cmd = ["gh", "api", "graphql", "--hostname", "github.com", "-f", "query=" + query]
-    for key, value in variables.items():
-        cmd.extend(["-F" if key == "number" else "-f", f"{key}={value}"])
+    cmd = ["gh", "api", "graphql", "--hostname", "github.com"]
+    if "ids" in variables:
+        # Pass a real JSON array. Repeating raw -f fields loses the array type.
+        cmd.extend(["--input", "-"])
+        request = {"input": json.dumps(dict(query=query, variables=variables)).encode()}
+    else:
+        request = {"stdin": subprocess.DEVNULL}
+        cmd.extend(["-f", "query=" + query])
+        for key, value in variables.items():
+            cmd.extend(["-F" if key in ("number", "size") else "-f", f"{key}={value}"])
     env = dict(os.environ, GH_PROMPT_DISABLED="1", GH_NO_UPDATE_NOTIFIER="1",
                GH_NO_EXTENSION_UPDATE_NOTIFIER="1", GH_PAGER="cat")
     try:
-        proc = subprocess.run(cmd, capture_output=True, timeout=20, env=env,
-                              stdin=subprocess.DEVNULL)
+        proc = subprocess.run(cmd, capture_output=True, timeout=20, env=env, **request)
     except subprocess.TimeoutExpired:
         raise Problem("TIMEOUT", "GitHub request timed out.") from None
     except OSError:
@@ -144,19 +181,26 @@ def unresolved_count(connection):
     return None if more else sum(not n["isResolved"] for n in nodes)
 
 
+def base_info(pr):
+    """Keep GitHub's PR base value separate from the live branch tip."""
+    base, oid, ref = pr["baseRefName"], pr["baseRefOid"], pr["baseRef"]
+    target = None if ref is None else ref["target"]["oid"]
+    validate(printable(base) and re.fullmatch("[0-9a-f]{40}", oid))
+    validate(ref is None or re.fullmatch("[0-9a-f]{40}", target))
+    return dict(base=base, base_sha=oid, target_sha=target)
+
+
 def pr_context(pr):
     """The context is pinned alongside the head and checked across every page."""
-    base, oid = pr["baseRefName"], pr["baseRefOid"]
     state, draft = pr["state"], pr["isDraft"]
     merge, review = pr["mergeable"], pr["reviewDecision"]
     merge_state = pr["mergeStateStatus"]
     requested = pr["reviewRequests"]["totalCount"]
     validate(printable(merge_state) and type(requested) is int and requested >= 0)
-    validate(printable(base) and isinstance(oid, str) and re.fullmatch("[0-9a-f]{40}", oid))
     validate(state in ("OPEN", "CLOSED", "MERGED") and type(draft) is bool)
     validate(merge in ("MERGEABLE", "CONFLICTING", "UNKNOWN"))
     validate(review in (None, "APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED"))
-    return dict(base=base, base_sha=oid, state=state, draft=draft, mergeable=merge,
+    return dict(base_info(pr), state=state, draft=draft, mergeable=merge,
                 merge_state=merge_state, review=review, review_requests=requested,
                 unresolved_threads=unresolved_count(pr["reviewThreads"]))
 
@@ -170,6 +214,8 @@ def brief_report(ci, context):
         merge = context["mergeable"]
         if merge == "CONFLICTING":
             actions.append("RESOLVE_CONFLICT")
+        if context["target_sha"] is None:
+            actions.append("VERIFY_BASE")
         if ci["decision"] != "PASS":
             actions.append({"WAIT": "WAIT_CI", "FAIL": "CHECK_FAILURE",
                             "UNKNOWN": "VERIFY_CI"}[ci["decision"]])
@@ -201,11 +247,23 @@ def brief_report(ci, context):
             or (gate == "UNKNOWN" and merge == "UNKNOWN")
         ):
             actions.append("VERIFY_MERGE_STATE")
-    failed = next((j["name"] for j in ci["jobs"] if j["decision"] == "FAIL"), None)
+    # Fail-fast can cancel a job that sorts ahead of the one that actually failed.
+    failures = [j for j in ci["jobs"] if j["decision"] == "FAIL"]
+    failed = next((j["name"] for j in failures if j["result"] != "CANCELLED"),
+                  failures[0]["name"] if failures else None)
     results = Counter(j["result"] for j in ci["jobs"])
     return dict(context, url=ci["url"], head=ci["head"], demo=ci["demo"], ci=ci["decision"],
                 rollup=ci["rollup"], skipped=results["SKIPPED"], neutral=results["NEUTRAL"],
                 counts=ci["counts"], first_failure=failed, actions=actions)
+
+
+def base_label(data):
+    base, target = data["base_sha"], data["target_sha"]
+    if target is None or target == base:
+        return ""
+    # Prefixes must be distinguishable even for two similar SHAs.
+    width = next(n for n in range(7, 41) if base[:n] != target[:n])
+    return f" | base {base[:width]} · {data['base'][:40]} now {target[:width]}"
 
 
 def brief_line(data):
@@ -227,6 +285,7 @@ def brief_line(data):
         "MERGE_BLOCKED": "Merge blocked on GitHub",
         "CHECK_BASE": "Check updates on " + short(data["base"]),
         "VERIFY_MERGE_STATE": "Verify merge state on GitHub",
+        "VERIFY_BASE": "Verify the missing target branch",
         "VERIFY_REVIEWS": "Verify review status",
         "ADDRESS_CHANGES": "Address requested changes",
         "VERIFY_CONFLICTS": "Recheck merge status",
@@ -248,7 +307,7 @@ def brief_line(data):
         status = {"FAIL": "failed", "WAIT": "pending", "UNKNOWN": "unknown"}[data["ci"]]
         jobs += f" (rollup {status})"
     steps = " · ".join(labels[key] for key in data["actions"]) or "Verify branch rules on GitHub"
-    return f"{ref} @{data['head'][:7]} | CI {jobs} | {steps}"
+    return f"{ref} @{data['head'][:7]} | CI {jobs} | {steps}{base_label(data)}"
 
 
 def snapshot(variables, expected, brief=False):
@@ -306,7 +365,7 @@ def demo_snapshot(brief=False):
     if brief:
         for node in nodes:
             node["conclusion"] = "SUCCESS"
-        context = dict(base="main", base_sha="2" * 40, state="OPEN", draft=False,
+        context = dict(base="main", base_sha="2" * 40, target_sha="2" * 40, state="OPEN", draft=False,
                        mergeable="CONFLICTING", merge_state="DIRTY", review="REVIEW_REQUIRED",
                        review_requests=1, unresolved_threads=0)
     return ("https://github.com/example/widgets/pull/7", "1" * 40,
@@ -371,6 +430,242 @@ def report(snapshot_data, required, demo, expectations):
                 counts={k: counts[k] for k in ORDER}, missing=missing, groups=groups, jobs=jobs)
 
 
+def repo_pages(repo, limit, query):
+    """A bounded prefix in creation order. Refuse gaps, duplicates or a changing count."""
+    owner, name = repo.split("/")
+    rows, cursors = {}, set()
+    total, cursor = None, None
+    while len(rows) < limit:
+        size = min(QUEUE_PAGE, limit - len(rows))
+        params = dict(owner=owner, repo=name, size=size)
+        if cursor:
+            params["cursor"] = cursor
+        result = graphql(query, params)["repository"]
+        validate(result["nameWithOwner"].lower() == repo.lower())
+        page = result["pullRequests"]
+        if total is None:
+            total = page["totalCount"]
+        validate(type(page["totalCount"]) is int and page["totalCount"] == total)
+        validate(len(page["nodes"]) == min(size, total - len(rows)))
+        for pr in page["nodes"]:
+            n = pr["number"]
+            validate(type(n) is int and n > 0 and n not in rows)
+            validate(pr["url"].lower() == f"https://github.com/{repo}/pull/{n}".lower())
+            validate(re.fullmatch("[0-9a-f]{40}", pr["headRefOid"]))
+            rows[n] = pr
+        info = page["pageInfo"]
+        validate(info["hasNextPage"] is (len(rows) < total))
+        if not info["hasNextPage"]:
+            break
+        cursor = info["endCursor"]
+        validate(printable(cursor) and cursor not in cursors)
+        cursors.add(cursor)
+    return total, list(rows.values())
+
+
+def queue_pins(prs):
+    targets, pins = {}, []
+    for pr in prs:
+        base = base_info(pr)
+        target = targets.setdefault(base["base"], base["target_sha"])
+        validate(target == base["target_sha"])
+        pins.append((pr["number"], pr["headRefOid"], base))
+    return pins
+
+
+def next_step(item):
+    """Route evidence to someone who can check it, without guessing permissions."""
+    actions = item["actions"]
+    if item["draft"]:
+        return "author", "Finish draft"
+    if "VERIFY_BASE" in actions:
+        return "maintainer", "Verify target branch"
+    if "RESOLVE_CONFLICT" in actions:
+        return "author", "Resolve conflicts"
+    if "ADDRESS_CHANGES" in actions or "CHECK_THREADS" in actions:
+        return "author", "Check review feedback"
+    if item["ci"] == "FAIL":
+        return "investigator", "Inspect failed checks"
+    if item["ci"] == "WAIT":
+        return "ci", "Wait for checks"
+    if item["ci"] == "UNKNOWN":
+        return "investigator", "Verify CI coverage"
+    if any(action.startswith("VERIFY_") for action in actions):
+        return "maintainer", "Verify incomplete signals"
+    if "REVIEW_REQUESTED" in actions:
+        return "reviewer", "Review already requested"
+    if "GET_REVIEW" in actions:
+        return "author", "Request review"
+    if "CHECK_BASE" in actions:
+        return "author", "Check target updates"
+    return "maintainer", "Check merge rules"
+
+
+def queue_item(pr):
+    commit, = pr["commits"]["nodes"]
+    head, rollup = commit["commit"]["oid"], commit["commit"]["statusCheckRollup"]
+    validate(head == pr["headRefOid"] and pr["state"] == "OPEN")
+    state, nodes, gaps = None, [], []
+    if rollup is not None:
+        state, checks = rollup["state"], rollup["contexts"]
+        nodes, total = checks["nodes"], checks["totalCount"]
+        validate(printable(state) and type(total) is int and len(nodes) == min(total, 100))
+        validate(checks["pageInfo"]["hasNextPage"] is (total > 100))
+        validate(all(printable(node["id"]) for node in nodes))
+        validate(len({node["id"] for node in nodes}) == len(nodes))
+        if total > 100:
+            gaps.append("checks")
+    ci = report((pr["url"], head, state, nodes), set(), False, [])
+    if gaps and ci["decision"] == "PASS":
+        ci["decision"] = "UNKNOWN"
+    item = brief_report(ci, pr_context(pr))
+    if item["unresolved_threads"] is None:
+        gaps.append("threads")
+    refs = pr["closingIssuesReferences"]
+    validate(type(refs["totalCount"]) is int and len(refs["nodes"]) == min(10, refs["totalCount"]))
+    issues = [node["url"] for node in refs["nodes"]]
+    validate(len(set(issues)) == len(issues))
+    for link in issues:
+        match = re.fullmatch(r"https://github\.com/" + REPO + "/issues/" + NUMBER, link)
+        validate(match and match[1].split("/")[1] not in (".", ".."))
+    if refs["totalCount"] > 10:
+        gaps.append("issues")
+    # Titles come from contributors. Strip control and direction override characters.
+    validate(isinstance(pr["title"], str))
+    title = "".join(c if printable(c) else " " for c in pr["title"])
+    failed = [j for j in ci["jobs"] if j["kind"] == "CheckRun" and j["result"] == "FAILURE"]
+    actor, step = next_step(item)
+    item.update(number=pr["number"], title=title, issues=issues, partial=gaps,
+                next_actor=actor, next_step=step, failures=failed)
+    return item
+
+
+def failure_signatures(ids):
+    """Use exact failure annotations in memory only. Never print the source text."""
+    messages = {}
+    partial = len(ids) > 100
+    for start in range(0, min(len(ids), 100), 20):
+        batch = ids[start:start+20]
+        nodes = graphql(ANNOTATIONS_QUERY, {"ids": batch})["nodes"]
+        validate(len(nodes) == len(batch))
+        for uid, node in zip(batch, nodes):
+            if node is None:
+                partial = True
+                continue
+            validate(node["id"] == uid)
+            annotations = node["annotations"]
+            count = annotations["totalCount"]
+            validate(type(count) is int and len(annotations["nodes"]) == min(count, 3))
+            partial |= count > 3
+            messages[uid] = set()
+            for note in annotations["nodes"]:
+                msg = note["message"].strip()
+                if (note["annotationLevel"] == "FAILURE" and msg and
+                        not re.fullmatch(r"Process completed with exit code \d+\.?", msg)):
+                    messages[uid].add(msg)
+    return messages, partial
+
+
+def failure_label(message):
+    # Only interpolate restricted numeric fields. Other annotations may contain secrets.
+    match = re.match(r"The version '([0-9.]{1,12})' with architecture 'x64' was not found "
+                     r"for Ubuntu ([0-9.]{1,12})\.", message)
+    if match and "githubusercontent.com/actions/python-versions/" in message:
+        return f"Python {match[1]} unavailable on Ubuntu {match[2]} x64"
+    return "Matching failure annotation"
+
+
+def group_queue(repo, total, items, messages, partial, demo=False):
+    by_issue, by_error = defaultdict(list), defaultdict(dict)
+    for item in items:
+        for url in item["issues"]:
+            by_issue[url].append(item["number"])
+        for job in item["failures"]:
+            for message in sorted(messages.get(job["id"], ())):
+                by_error[message].setdefault(item["number"], job)
+    issues = [dict(url=url, prs=prs) for url, prs in sorted(by_issue.items()) if len(prs) > 1]
+    groups = []
+    for msg, matches in by_error.items():
+        if len(matches) > 1:
+            groups.append(dict(label=failure_label(msg), prs=list(matches),
+                               examples=[dict(pr=n, name=j["name"], url=j["url"])
+                                         for n, j in matches.items()]))
+    groups.sort(key=lambda g: -len(g["prs"]))
+    repeated = {n for group in groups for n in group["prs"]}
+    for item in items:
+        if item["number"] in repeated and item["next_actor"] == "investigator":
+            item.update(next_actor="maintainer", next_step="Compare shared CI failure")
+    counts = Counter(item["ci"] for item in items)
+    return dict(repository=repo, demo=demo, total=total, scanned=len(items),
+                truncated=total > len(items), annotations_partial=partial,
+                counts={k: counts[k] for k in ORDER}, items=items,
+                shared_issues=issues, shared_failures=groups)
+
+
+def repo_report(repo, limit):
+    total, prs = repo_pages(repo, limit, QUEUE_QUERY)
+    pins = queue_pins(prs)
+    items = [queue_item(pr) for pr in prs]
+    ids = list(dict.fromkeys(job["id"] for item in items for job in item["failures"]))
+    messages, partial = failure_signatures(ids)
+    final_total, current = repo_pages(repo, limit, PINS_QUERY)
+    if final_total != total or pins != queue_pins(current):
+        raise Problem("QUEUE_MOVED", "Open PRs, heads or targets changed. Run a fresh scan.")
+    return group_queue(repo, total, items, messages, partial)
+
+
+def demo_queue(limit):
+    items, messages = [], {}
+    issue = "https://github.com/example/widgets/issues/5"
+    for n in (10, 9, 8, 7):
+        source, context = demo_snapshot(True)
+        url = f"https://github.com/example/widgets/pull/{n}"
+        context.update(mergeable="MERGEABLE", merge_state="CLEAN")
+        nodes = source[3]
+        if n in (10, 9):
+            uid = f"example-failure-{n}"
+            nodes[0].update(id=uid, conclusion="FAILURE")
+            messages[uid] = {"Build environment unavailable"}
+        if n == 7:
+            context.update(mergeable="CONFLICTING", merge_state="DIRTY", target_sha="3"*40)
+        ci = report((url, f"{n:x}"*40, "FAILURE" if n >= 9 else "SUCCESS", nodes), set(), True, [])
+        item = brief_report(ci, context)
+        actor, step = next_step(item)
+        titles = {10: "Handle blank input", 9: "Check file size",
+                  8: "Reject empty text", 7: "Fix nested widgets"}
+        item.update(number=n, title=titles[n],
+                    next_actor=actor, next_step=step, issues=[issue] if n in (10, 8) else [],
+                    failures=[j for j in ci["jobs"] if j["decision"] == "FAIL"], partial=[])
+        items.append(item)
+    return group_queue("example/widgets", len(items), items[:limit], messages, False, demo=True)
+
+
+def render_queue(data):
+    def numbers(group):
+        return " ".join(f"#{n}" for n in group["prs"])
+
+    prefix = "[DEMO] " if data["demo"] else ""
+    counts = " · ".join(f"{data['counts'][k]} {k.lower()}" for k in ORDER)
+    print(f"{prefix}{data['repository']} | {data['scanned']}/{data['total']} open | {counts}")
+    if data["truncated"]:
+        print("Limited scan. Groups cover only the PRs shown.")
+    if data["annotations_partial"]:
+        print("Failure annotations incomplete. Check the individual jobs.")
+    for group in data["shared_failures"]:
+        print(f"  {group['label']} · {numbers(group)}")
+        sample = group["examples"][0]
+        if sample["url"]:
+            print("    " + sample["url"])
+    for issue in data["shared_issues"]:
+        print(f"  Compare {numbers(issue)} · {issue['url']}")
+    for item in data["items"]:
+        gaps = " | partial " + ", ".join(item["partial"]) if item["partial"] else ""
+        print(f"#{item['number']} @{item['head'][:7]} | {item['title'][:80]}")
+        failed = " " + item["first_failure"][:40] if item["first_failure"] else ""
+        print(f"  CI {item['ci']}{failed} · {item['merge_state']} | {item['next_actor']} · "
+              f"{item['next_step']}{base_label(item)}{gaps}")
+
+
 def parse(argv):
     common = Parser(add_help=False, allow_abbrev=False)
     common.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
@@ -378,7 +673,7 @@ def parse(argv):
     common.add_argument("--demo", action="store_true", default=argparse.SUPPRESS,
                         help="use the built-in offline example")
     parser = Parser(prog=PROGRAM, parents=[common], allow_abbrev=False,
-                    description=f"Read one GitHub PR. Try {PROGRAM} 'owner/repo#123' or --demo.",
+                    description=f"Read GitHub PRs. Try {PROGRAM} 'owner/repo#123' or repo --demo.",
                     epilog="Exit 0 no detected issue, 1 error, 2 needs attention, 3 head mismatch.")
     parser.add_argument("--version", action="version", version="%(prog)s " + VERSION)
     commands = parser.add_subparsers(required=True, dest="command")
@@ -388,6 +683,9 @@ def parse(argv):
                                    help=description, description=description)
 
     command("doctor", "Check the runtime and gh login, or try --demo offline.")
+    repo = command("repo", "Group open PRs by shared issues and CI failures, with next steps.")
+    repo.add_argument("target", nargs="?", help="OWNER/REPO. Omit for --demo.")
+    repo.add_argument("--limit", type=int, default=50, help="newest open PRs, 1–100 (default 50)")
     query = command("query", "Print the fixed read-only GraphQL query and variables offline.")
     query.add_argument("target", help="PR URL or OWNER/REPO#NUMBER")
     brief = command("brief", "One-line PR triage. The command name is optional.")
@@ -402,10 +700,16 @@ def parse(argv):
                     help="require exactly COUNT checks with distinct names starting with PREFIX")
     pr.add_argument("--all", action="store_true", help="also print every successful check")
     first = next((a for a in argv if a not in ("--json", "--demo")), None)
-    if first not in ("pr", "doctor", "brief", "query", "--help", "-h", "--version"):
+    if first not in ("pr", "repo", "doctor", "brief", "query", "--help", "-h", "--version"):
         argv = ["brief", *argv]
     args = parser.parse_args(argv)
     args.demo = getattr(args, "demo", False)
+    if args.command == "repo":
+        if not 1 <= args.limit <= 100 or bool(args.target) == args.demo:
+            raise Problem("USAGE", "Give OWNER/REPO or --demo and a limit from 1 to 100.")
+        if not args.demo and (not re.fullmatch(REPO, args.target) or
+                              args.target.split("/")[1] in (".", "..")):
+            raise Problem("INVALID_REPO", "Use OWNER/REPO.")
     if args.command == "query" and args.demo:
         parser.error("query needs a real target")
     if args.command in ("pr", "brief"):
@@ -431,6 +735,9 @@ def render(data, show_all=False):
     if "query" in data:
         print(data["query"])
         print(json.dumps(data["variables"]))
+        return
+    if "items" in data:
+        render_queue(data)
         return
     prefix = "[DEMO] " if data["demo"] else ""
     if "actions" in data:
@@ -465,6 +772,11 @@ def main(argv=None):
         args = parse(argv)
         if args.command == "doctor":
             data = doctor(args.demo)
+        elif args.command == "repo":
+            data = demo_queue(args.limit) if args.demo else repo_report(args.target, args.limit)
+            if (data["truncated"] or data["annotations_partial"] or
+                    any(i["actions"] or i["partial"] for i in data["items"])):
+                code = 2
         elif args.command == "query":
             data = dict(query=QUERY, variables=resolve(args.target))
         else:
@@ -481,7 +793,7 @@ def main(argv=None):
     except Problem as exc:
         data = exc.report
         code = 3 if data["error"] == "HEAD_MOVED" else 1
-    except (KeyError, TypeError, IndexError, AttributeError):
+    except (KeyError, TypeError, IndexError, AttributeError, ValueError):
         data = dict(error="INVALID_RESPONSE", message="Unexpected GitHub response. No verdict issued.")
         code = 1
     if "--json" in argv:

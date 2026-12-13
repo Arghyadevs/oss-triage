@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0 — local candidate
+
+- Use `repo OWNER/REPO` for a bounded read of open pull requests. Compare repeated failure annotations and shared closing issues. Each PR includes a suggested next step. Try `repo --demo` offline.
+- PR summaries preserve `base_sha` and add `target_sha` for the live base branch tip. A missing target adds `VERIFY_BASE` on open PRs. Results from changing branch tips across pages are rejected.
+- A failed check now takes precedence over a cancellation in `first_failure`. Check counts and CI-only exit behavior are unchanged.
+
 ## 0.3.0 — first standalone version
 
 - Run `./oss-triage 'owner/repo#123'` for a one-line summary. The original `oss-triage-checks` launcher remains available.

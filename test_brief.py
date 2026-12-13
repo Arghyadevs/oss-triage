@@ -13,7 +13,8 @@ REF = "example/widgets#7"
 
 def response(*nodes, meta=None, **kwargs):
     result = page(*nodes, **kwargs)
-    fields = dict(baseRefName="main", baseRefOid="b" * 40, state="OPEN", isDraft=False,
+    fields = dict(baseRefName="main", baseRefOid="b" * 40, baseRef={"target": {"oid": "b" * 40}},
+                  state="OPEN", isDraft=False,
                   mergeable="MERGEABLE", reviewDecision="APPROVED", mergeStateStatus="CLEAN",
                   reviewRequests={"totalCount": 0}, reviewThreads=threads())
     fields.update(meta or {})
@@ -27,6 +28,29 @@ def threads(*resolved, more=False):
 
 
 class BriefTests(unittest.TestCase):
+    def test_reported_base_is_distinct_from_live_target(self):
+        meta = dict(baseRef={"target": {"oid": "c"*40}}, mergeable="CONFLICTING",
+                    mergeStateStatus="DIRTY")
+        code, report = self.brief(response(job(), meta=meta))
+        self.assertEqual((code, report["ci"], report["base_sha"]), (2, "PASS", "b"*40))
+        self.assertEqual(report["target_sha"], "c"*40)
+        self.assertEqual(report["actions"], ["RESOLVE_CONFLICT"])
+        self.assertIn("base bbbbbbb", cli.brief_line(report))
+        self.assertIn("main now ccccccc", cli.brief_line(report))
+        self.assertNotIn("behind", cli.brief_line(report))
+        # A different SHA alone does not establish a conflict or a behind count.
+        code, report = self.brief(response(job(), meta={"baseRef": meta["baseRef"]}))
+        self.assertEqual((code, report["actions"]), (0, []))
+
+    def test_unavailable_or_moving_target_is_never_silently_reused(self):
+        code, r = self.brief(response(job(), meta=dict(baseRef=None)))
+        self.assertEqual((code, r["target_sha"], r["actions"]), (2, None, ["VERIFY_BASE"]))
+        self.assertIn("target", cli.brief_line(r))
+        code, r = self.brief(response(job(), total=2, after="x"),
+                             response(job(uid="2"), total=2, meta=dict(baseRef={"target":{"oid":"e"*40}})))
+        self.assertEqual((code, r["error"]), (1, "INCOMPLETE"))
+        self.assertNotIn("actions", r)
+
     def brief(self, *pages, args=(REF,)):
         with patch.object(cli, "graphql", side_effect=pages) as api:
             status, data = invoke(*args)

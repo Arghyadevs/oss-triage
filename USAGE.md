@@ -9,7 +9,9 @@ Pass a GitHub pull request URL or a quoted `owner/repo#number` reference. The `b
 ./oss-triage-checks brief --demo
 ```
 
-The CLI returns its own JSON object. A PR summary includes `url`, `head`, `base`, `base_sha`, `state`, `draft`, `mergeable`, `merge_state`, `review`, `review_requests`, `unresolved_threads`, `ci`, `counts`, `skipped`, `neutral`, `rollup`, `first_failure`, `demo` and an ordered `actions` list. The first failure comes from the sorted report. Skip and neutral counts are subsets of `counts.UNKNOWN`. Avoid double-counting them.
+The CLI returns its own JSON object. A PR summary includes `url`, `head`, `base`, `base_sha`, `target_sha`, `state`, `draft`, `mergeable`, `merge_state`, `review`, `review_requests`, `unresolved_threads`, `ci`, `counts`, `skipped`, `neutral`, `rollup`, `first_failure`, `demo` and an ordered `actions` list. The first failure follows the sorted report, giving non-cancelled failures priority. Skip and neutral counts are subsets of `counts.UNKNOWN`. Avoid double-counting them.
+
+`base_sha` keeps the PR's `baseRefOid`. The current branch tip comes from `baseRef.target.oid` in `target_sha`. A missing base ref returns a null target. Use the live tip for a current branch comparison. Neither value alone establishes a merge base, commit count or conflict.
 
 | Action | What to check |
 | --- | --- |
@@ -22,12 +24,31 @@ The CLI returns its own JSON object. A PR summary includes `url`, `head`, `base`
 | `VERIFY_THREADS` | The thread list is partial. The unresolved count is null. |
 | `MERGE_BLOCKED` | GitHub reported a block. Inspect the merge box for the reason. |
 | `CHECK_BASE` | The PR branch is behind its base. Check project policy before updating it. |
+| `VERIFY_BASE` | The live target ref is missing for an open PR. Verify the branch before comparing. |
 | `VERIFY_REVIEWS` / `VERIFY_CONFLICTS` / `VERIFY_MERGE_STATE` | Recheck inconclusive review, conflict or merge information. |
 | `CLOSED` / `MERGED` | Stop following up on this PR. |
 
 A null review decision can occur when reviews are optional. A pending review request does not prove anyone has started reviewing. An unresolved thread does not identify the cause of a block.
 
 The summary reads up to 100 review threads, using only their IDs and resolution flags. Each page of checks must agree on the head, base, rollup, count and summarized review and merge signals. GitHub may change between requests. See the [GitHub PR field definitions](https://docs.github.com/en/graphql/reference/pulls) and [exit codes](README.md#use-it-in-a-script).
+
+## Repository scan
+
+```sh
+./oss-triage repo --demo
+./oss-triage repo litestar-org/polyfactory --limit 50 --json
+```
+
+Use `OWNER/REPO` or `--demo`. The scan walks the newest open PRs by creation time, eight per page. `--limit` accepts 1–100 and defaults to 50. The result has `repository`, `demo`, `total`, `scanned`, `truncated`, `annotations_partial`, CI `counts` by PR, `items`, `shared_issues` and `shared_failures`. A truncated scan covers only the reported prefix. A second read checks the open total, ordered numbers, heads, base revisions and live targets. A changed queue yields an error without items. CI and reviews can still change during a scan.
+
+- Each item includes the PR summary plus `number`, `title`, `issues`, `failures`, `partial`, `next_actor` and `next_step`. The suggested actor is the author, reviewer, maintainer, an investigator or CI. No role is assigned. A conflict, draft or open review thread can take priority over a shared failure. See `actions` for all detected signals.
+- Each PR covers up to 100 checks, 100 review threads and ten closing issue references. Look for `checks`, `threads` or `issues` in `partial`. A partial set of successful checks never returns PASS. Use the single PR command to page through up to 1,000 checks.
+- `shared_issues` groups distinct PRs that GitHub links to the same issue for closure. A mention in prose can be missed. Compare implementations before treating them as duplicates.
+- `failures` lists CheckRuns with the FAILURE conclusion. Counts also include cancelled jobs, timeouts and classic statuses. For grouping, the CLI compares up to three annotations on each of the first 100 distinct failed runs in batches of 20. Missing run nodes or results beyond those limits set `annotations_partial`. Exact matching failure messages after trimming yield a group with a safe `label`, PR numbers and one job example per PR. Plain process exit codes are ignored. Confirm the cause using the linked jobs. An empty group list does not rule out shared causes.
+
+For example, the demo includes `{"url":"https://github.com/example/widgets/issues/5","prs":[10,8]}` in `shared_issues`. A limit of one leaves that list empty.
+
+Exit 2 indicates an action or partial coverage. Exit 0 includes an empty queue. Exit 1 indicates invalid input, a failed read or inconsistent data. For example, `./oss-triage repo owner --json` returns `{"error":"INVALID_REPO","message":"Use OWNER/REPO."}` without a live call.
 
 ## CI-only mode
 
@@ -125,7 +146,7 @@ The only live calls are fixed GraphQL reads to github.com, with a 20-second
 timeout per request. The tool inherits the GitHub CLI environment or saved
 login. It never asks for a token, prints raw API errors, reads logs or follows
 job links. Only recognized GitHub action URLs are shown. Output can still
-contain private repository names and job labels.
+contain private repository names, PR titles, issue links and job labels.
 
 ## Run anywhere
 

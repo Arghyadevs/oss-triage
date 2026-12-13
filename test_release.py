@@ -55,6 +55,16 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(len(result.splitlines()), 1)
         self.assertIn(result, (ROOT / "README.md").read_text(encoding="utf-8"))
 
+    def test_queue_demo_is_standalone_and_actionable(self):
+        result = self.run_offline("repo", "--demo", expected=2)
+        self.assertIn("4/4 open", result)
+        self.assertIn("Compare #10 #8", result)
+        self.assertIn("Matching failure annotation", result)
+        self.assertIn("main now 3333333", result)
+        data = json.loads(self.run_offline("repo", "--demo", "--limit", "1", "--json", expected=2))
+        self.assertTrue(data["truncated"])
+        self.assertEqual(data["shared_failures"], [])
+
     def test_json_errors_from_a_process_have_no_diagnostics_on_stdout(self):
         line = self.run_offline("--json", "https://other.example/secret", expected=1)
         self.assertEqual(len(line.splitlines()), 1)
@@ -98,7 +108,7 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(archive.read(path), (ROOT / relative).read_bytes())
                 self.assertEqual(bool(path.external_attr >> 16 & 0o111),
                                  relative in {"oss-triage", "oss-triage-checks"})
-            for name in ("LICENSE", "pr_checks.py", "README.md", "build_release.py"):
+            for name in ("LICENSE", "pr_checks.py", "README.md", "build_release.py", "test_queue.py"):
                 self.assertIn(prefix + name, files)
             with tempfile.TemporaryDirectory() as folder:
                 archive.extractall(folder)
