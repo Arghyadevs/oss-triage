@@ -3,12 +3,13 @@ import argparse
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import unicodedata
 from collections import Counter, defaultdict
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 PROGRAM = "oss-triage-checks" if os.path.basename(sys.argv[0]) == "oss-triage-checks" else "oss-triage"
 MAX_PAGES = 10
 QUERY = """query PRChecks($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
@@ -501,6 +502,14 @@ def next_step(item):
     return "maintainer", "Check merge rules"
 
 
+def validate_issues(issues):
+    validate(isinstance(issues, list) and len(issues) <= 10)
+    validate(len(set(issues)) == len(issues))
+    for link in issues:
+        match = re.fullmatch(r"https://github\.com/" + REPO + "/issues/" + NUMBER, link)
+        validate(match and match[1].split("/")[1] not in (".", ".."))
+
+
 def queue_item(pr):
     commit, = pr["commits"]["nodes"]
     head, rollup = commit["commit"]["oid"], commit["commit"]["statusCheckRollup"]
@@ -524,10 +533,7 @@ def queue_item(pr):
     refs = pr["closingIssuesReferences"]
     validate(type(refs["totalCount"]) is int and len(refs["nodes"]) == min(10, refs["totalCount"]))
     issues = [node["url"] for node in refs["nodes"]]
-    validate(len(set(issues)) == len(issues))
-    for link in issues:
-        match = re.fullmatch(r"https://github\.com/" + REPO + "/issues/" + NUMBER, link)
-        validate(match and match[1].split("/")[1] not in (".", ".."))
+    validate_issues(issues)
     if refs["totalCount"] > 10:
         gaps.append("issues")
     # Titles come from contributors. Strip control and direction override characters.
@@ -666,6 +672,287 @@ def render_queue(data):
               f"{item['next_step']}{base_label(item)}{gaps}")
 
 
+# Diff two saved reports locally. Restrict output to the fields below, never copy
+# whole input objects, titles, command lines, annotations or provider URLs.
+MAX_REPORT_BYTES = 8 * 1024 * 1024
+SUMMARY_FIELDS = ("state", "draft", "base", "base_sha", "target_sha", "ci", "rollup",
+                  "counts", "skipped", "neutral", "first_failure", "review", "review_requests",
+                  "unresolved_threads", "mergeable", "merge_state")
+
+
+def read_report(path):
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("duplicate key")
+        return result
+
+    try:
+        if path == "-":
+            raw = sys.stdin.buffer.read(MAX_REPORT_BYTES + 1)
+        else:
+            info = os.stat(path)
+            if (not stat.S_ISREG(info.st_mode) or info.st_size > MAX_REPORT_BYTES or
+                    getattr(info, "st_flags", 0) & getattr(stat, "SF_DATALESS", 0x40000000)):
+                raise ValueError("expected a local regular file")
+            with open(path, "rb") as stream:
+                raw = stream.read(MAX_REPORT_BYTES + 1)
+        if len(raw) > MAX_REPORT_BYTES:
+            raise ValueError("report too large")
+        return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique)
+    except (OSError, ValueError, RecursionError):
+        raise Problem("INVALID_REPORT", "Use readable local JSON reports up to 8 MiB each.") from None
+
+
+def natural(n):
+    return type(n) is int and n >= 0
+
+
+def valid_sha(value):
+    return isinstance(value, str) and re.fullmatch("[0-9a-f]{40}", value)
+
+
+def job_map(jobs, failed_only=False):
+    """Keep duplicate names separate by ID and classic statuses separate from checks."""
+    validate(isinstance(jobs, list) and len(jobs) <= (100 if failed_only else 1000))
+    by_name, ids = defaultdict(dict), set()
+    for job in jobs:
+        uid, kind, name = job["id"], job["kind"], job["name"]
+        validate(printable(uid) and uid not in ids and kind in ("CheckRun", "StatusContext"))
+        validate(printable(name) and printable(job["result"]) and type(job["required"]) is bool)
+        validate(job["decision"] in ORDER)
+        if failed_only:
+            validate(kind == "CheckRun" and job["result"] == "FAILURE" and job["decision"] == "FAIL")
+        ids.add(uid)
+        by_name[kind, name][uid] = job["result"]
+    return by_name
+
+
+def job_signals(item):
+    jobs = item["jobs"]
+    by_name = job_map(jobs)
+    validate(isinstance(item["missing"], list) and all(printable(n) for n in item["missing"]))
+    required = set(item["missing"]) | {job["name"] for job in jobs if job["required"]}
+    validate(Counter(job["decision"] for job in jobs) ==
+             Counter({k: v for k, v in item["counts"].items() if v}))
+    validate(isinstance(item["groups"], list))
+    groups = []
+    for group in item["groups"]:
+        validate(printable(group["prefix"]) and natural(group["expected"]) and
+                 1 <= group["expected"] <= 1000)
+        groups.append([group["prefix"], group["expected"]])
+    fields = dict(ci=item["decision"], rollup=item["rollup"], counts=item["counts"],
+                  required=sorted(required), expected_groups=sorted(groups))
+    return fields, by_name
+
+
+def summary_signals(item, limits):
+    validate(isinstance(item["actions"], list) and all(printable(s) for s in item["actions"]))
+    validate(item["state"] in ("OPEN", "CLOSED", "MERGED") and type(item["draft"]) is bool)
+    validate(printable(item["base"]) and valid_sha(item["base_sha"]))
+    validate(item.get("target_sha") is None or valid_sha(item["target_sha"]))
+    if "target_sha" not in item:
+        limits.add("target_sha unavailable in older report")
+    validate(item["mergeable"] in ("MERGEABLE", "CONFLICTING", "UNKNOWN"))
+    validate(printable(item["merge_state"]) and natural(item["review_requests"]))
+    validate(item["review"] in (None, "APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED"))
+    validate(item["first_failure"] is None or printable(item["first_failure"]))
+    validate(natural(item["skipped"]) and natural(item["neutral"]) and
+             item["skipped"] + item["neutral"] <= item["counts"]["UNKNOWN"])
+    if item["unresolved_threads"] is None:
+        limits.add("incomplete review threads")
+    else:
+        validate(natural(item["unresolved_threads"]))
+    return {k: item[k] for k in SUMMARY_FIELDS if k != "target_sha" or k in item}
+
+
+def report_side(data):
+    """Validate a single saved CLI result, including the identity of every queue entry."""
+    validate(isinstance(data, dict) and "error" not in data and type(data["demo"]) is bool)
+    mode = "repo" if "items" in data else "pr" if "jobs" in data else "brief"
+    repo, limits, rows = None, set(), {}
+    if mode == "repo":
+        repo, items, total = data["repository"], data["items"], data["total"]
+        validate(re.fullmatch(REPO, repo) and repo.split("/")[1] not in (".", ".."))
+        validate(isinstance(items, list) and natural(data["scanned"]) and natural(total))
+        validate(data["scanned"] == len(items) <= min(total, 100) and (items or total == 0))
+        validate(data["truncated"] is (len(items) < total))
+        validate(type(data["annotations_partial"]) is bool)
+        if data["truncated"]:
+            limits.add("limited PR scan")
+        if data["annotations_partial"]:
+            limits.add("incomplete failure annotations")
+    else:
+        items, total = [data], 1
+    for item in items:
+        ref = resolve(item["url"])
+        project = ref["owner"] + "/" + ref["repo"]
+        n = ref["number"]
+        repo = repo or project
+        validate(repo.lower() == project.lower() and n not in rows)
+        validate(item["url"] == f"https://github.com/{project}/pull/{n}")
+        validate(item["demo"] is data["demo"] and valid_sha(item["head"]))
+        validate(item["rollup"] is None or printable(item["rollup"]))
+        counts = item["counts"]
+        validate(isinstance(counts, dict) and set(counts) == set(ORDER))
+        validate(all(natural(x) for x in counts.values()) and sum(counts.values()) <= 1000)
+        if mode == "pr":
+            fields, jobs = job_signals(item)
+        else:
+            fields, jobs = summary_signals(item, limits), {}
+        validate(fields["ci"] in ORDER)
+        if mode == "repo":
+            validate(type(item["number"]) is int and item["number"] == n and item["state"] == "OPEN")
+            validate(isinstance(item["partial"], list))
+            validate(all(gap in ("checks", "issues", "threads") for gap in item["partial"]))
+            validate_issues(item["issues"])
+            fields["issues"] = sorted(item["issues"])
+            jobs = job_map(item["failures"], failed_only=True)
+            validate(len(item["failures"]) <= counts["FAIL"])
+            fields["partial"] = sorted(item["partial"])
+            limits.update("incomplete " + gap for gap in item["partial"])
+        rows[n] = (dict(head=item["head"], **fields), jobs)
+    return mode, repo, rows, total, sorted(limits)
+
+
+def changed_jobs(before, after):
+    updates = []
+    for kind, name in sorted(before.keys() | after.keys()):
+        previous = before.get((kind, name), {})
+        current = after.get((kind, name), {})
+        if previous != current:
+            same_ids = previous.keys() == current.keys()
+            old, new = sorted(previous.values()), sorted(current.values())
+            updates.append(dict(kind=kind, name=name, before=old, after=new,
+                                ids_changed=not same_ids, results_reassigned=same_ids and old == new))
+    return updates
+
+
+def report_diff(first, second):
+    try:
+        mode, repo, old, old_total, old_limits = report_side(first)
+        new_mode, new_repo, new, new_total, new_limits = report_side(second)
+    except (Problem, TypeError, ValueError, KeyError, IndexError, AttributeError):
+        raise Problem("INVALID_REPORT", "Expected two valid oss-triage reports.") from None
+    if (mode != new_mode or repo.lower() != new_repo.lower() or first["demo"] != second["demo"]
+            or (mode != "repo" and old.keys() != new.keys())):
+        raise Problem("INCOMPATIBLE_REPORTS", "Match the report type, repository, PR and demo mode.")
+    changes = []
+    for number in sorted(old.keys() | new.keys(), reverse=True):
+        entry = dict(number=number, url=f"https://github.com/{new_repo}/pull/{number}")
+        if number not in old or number not in new:
+            # Even a full scan cannot distinguish a closure, a merge or a visibility change.
+            status = "entered_scan" if number in new else "left_scan"
+            fields, _ = new[number] if number in new else old[number]
+            changes.append(dict(entry, status=status, head=fields["head"]))
+            continue
+        a, old_jobs = old[number]
+        b, new_jobs = new[number]
+        fields = {key: dict(before=a[key], after=b[key]) for key in a if key in b and a[key] != b[key]}
+        jobs = changed_jobs(old_jobs, new_jobs)
+        if fields or jobs:
+            changes.append(dict(entry, status="changed", head=b["head"], fields=fields, jobs=jobs))
+    return dict(mode=mode, repository=new_repo, number=None if mode == "repo" else next(iter(new)),
+                demo=second["demo"], changes=changes,
+                unchanged=len(old.keys() | new.keys()) - len(changes),
+                before=dict(scanned=len(old), total=old_total), after=dict(scanned=len(new), total=new_total),
+                limited=bool(old_limits or new_limits), limits=dict(before=old_limits, after=new_limits))
+
+
+def example_diff():
+    before, after = demo_queue(4), demo_queue(4)
+    fixed = after["items"][0]
+    fixed.update(ci="PASS", rollup="SUCCESS", first_failure=None, failures=[],
+                 counts=dict(PASS=4, FAIL=0, UNKNOWN=0, WAIT=0), actions=["REVIEW_REQUESTED"])
+    after["items"][-1].update(mergeable="MERGEABLE", merge_state="CLEAN", actions=["REVIEW_REQUESTED"])
+    for row in after["items"]:
+        row["next_actor"], row["next_step"] = next_step(row)
+    return report_diff(before, group_queue("example/widgets", 4, after["items"], {}, False, demo=True))
+
+
+def format_change(key, values):
+    before, after = values["before"], values["after"]
+    if key == "counts":
+        return ", ".join(f"{k.lower()} {before[k]} → {after[k]}" for k in ORDER if before[k] != after[k])
+    label = {"base_sha": "base SHA", "target_sha": "target SHA", "ci": "CI",
+             "merge_state": "merge", "mergeable": "mergeability", "review_requests": "requests",
+             "unresolved_threads": "open threads"}.get(key, key.replace("_", " "))
+    if key in ("head", "base_sha", "target_sha"):
+        width = next(n for n in range(7, 41) if (before or "")[:n] != (after or "")[:n])
+        before, after = (before or "")[:width], (after or "")[:width]
+
+    def describe(value):
+        if value is None or value == "":
+            return "unknown" if key == "unresolved_threads" else "none"
+        if key in ("mergeable", "review"):
+            return value.lower().replace("_", " ")
+        if isinstance(value, list):
+            return json.dumps(value, ensure_ascii=False)
+        return str(value)
+
+    return f"{label} {describe(before)} → {describe(after)}"
+
+
+def describe_delta(item, mode):
+    fields = item["fields"]
+    # Avoid repeating the rollup, first failure and removed failed jobs after CI recovers.
+    redundant = {"rollup"} if "ci" in fields else set()
+    recovered = fields.get("ci", {}).get("after") == "PASS"
+    if recovered:
+        redundant.update(("first_failure", "counts"))
+    if "mergeable" in fields and fields.get("merge_state", {}).get("after") == "CLEAN":
+        redundant.add("merge_state")
+    parts = [format_change(k, v) for k, v in fields.items() if k not in redundant]
+    if recovered and "counts" in fields:
+        counts = fields["counts"]["after"]
+        parts.append(f"{counts['PASS']}/{sum(counts.values())} passed")
+    # A new revision often replaces every job. Keep pure ID churn in JSON in that case.
+    jobs = [job for job in item["jobs"]
+            if not (recovered and mode == "repo")
+            and not ("head" in fields and job["ids_changed"] and job["before"] == job["after"])]
+    return " · ".join(parts) or "Check results changed", jobs
+
+
+def render_diff(data):
+    prefix = "[DEMO] " if data["demo"] else ""
+    counts = Counter(item["status"] for item in data["changes"])
+    summary = [f"{counts['changed']} changed", f"{data['unchanged']} unchanged"]
+    for key in ("entered_scan", "left_scan"):
+        if counts[key]:
+            summary.append(f"{counts[key]} {key.replace('_', ' ')}")
+    subject = data["repository"]
+    if data["mode"] == "repo":
+        scans = [f"{s['scanned']}/{s['total']}" for s in (data["before"], data["after"])]
+        subject += " | " + " → ".join(dict.fromkeys(scans)) + " open"
+    else:
+        subject += f"#{data['number']}"
+    print(prefix + subject + " | " + " · ".join(summary))
+    for side, limits in data["limits"].items():
+        if limits:
+            print(f"  Limited {side} · " + ", ".join(limits))
+    for item in data["changes"]:
+        fields = item.get("fields", {})
+        ref = f"#{item['number']}"
+        if "head" not in fields:
+            ref += " @" + item["head"][:7]
+        if item["status"] != "changed":
+            print(f"{ref} | " + item["status"].replace("_", " "))
+            continue
+        summary, jobs = describe_delta(item, data["mode"])
+        print(f"{ref} | {summary}")
+        for job in jobs[:8]:
+            absent = "not in failures" if data["mode"] == "repo" else "absent"
+            old, new = (", ".join(job[side]) or absent for side in ("before", "after"))
+            change = f"{old} → {new}"
+            if job["results_reassigned"]:
+                change = "results changed across jobs with the same name"
+            elif job["ids_changed"] and job["before"] and job["after"]:
+                change += " · different IDs"
+            print(f"  {job['kind']} {job['name']} | {change}")
+        if len(jobs) > 8:
+            print(f"  {len(jobs) - 8} more job changes · use --json for the full list")
+
+
 def parse(argv):
     common = Parser(add_help=False, allow_abbrev=False)
     common.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
@@ -674,7 +961,7 @@ def parse(argv):
                         help="use the built-in offline example")
     parser = Parser(prog=PROGRAM, parents=[common], allow_abbrev=False,
                     description=f"Read GitHub PRs. Try {PROGRAM} 'owner/repo#123' or repo --demo.",
-                    epilog="Exit 0 no detected issue, 1 error, 2 needs attention, 3 head mismatch.")
+                    epilog="Exit 0 no detected issue, 1 error, 2 attention or diff changes/limits, 3 head mismatch.")
     parser.add_argument("--version", action="version", version="%(prog)s " + VERSION)
     commands = parser.add_subparsers(required=True, dest="command")
 
@@ -686,6 +973,10 @@ def parse(argv):
     repo = command("repo", "Group open PRs by shared issues and CI failures, with next steps.")
     repo.add_argument("target", nargs="?", help="OWNER/REPO. Omit for --demo.")
     repo.add_argument("--limit", type=int, default=50, help="newest open PRs, 1–100 (default 50)")
+    diff = command("diff", "Compare two saved JSON reports offline. Use - for one piped input.")
+    diff.epilog = "Exit 0 unchanged, 1 invalid input, 2 changes or incomplete coverage."
+    diff.add_argument("before", nargs="?", help="earlier report")
+    diff.add_argument("after", nargs="?", help="later report")
     query = command("query", "Print the fixed read-only GraphQL query and variables offline.")
     query.add_argument("target", help="PR URL or OWNER/REPO#NUMBER")
     brief = command("brief", "One-line PR triage. The command name is optional.")
@@ -700,7 +991,7 @@ def parse(argv):
                     help="require exactly COUNT checks with distinct names starting with PREFIX")
     pr.add_argument("--all", action="store_true", help="also print every successful check")
     first = next((a for a in argv if a not in ("--json", "--demo")), None)
-    if first not in ("pr", "repo", "doctor", "brief", "query", "--help", "-h", "--version"):
+    if first not in ("pr", "repo", "diff", "doctor", "brief", "query", "--help", "-h", "--version"):
         argv = ["brief", *argv]
     args = parser.parse_args(argv)
     args.demo = getattr(args, "demo", False)
@@ -710,6 +1001,10 @@ def parse(argv):
         if not args.demo and (not re.fullmatch(REPO, args.target) or
                               args.target.split("/")[1] in (".", "..")):
             raise Problem("INVALID_REPO", "Use OWNER/REPO.")
+    if args.command == "diff":
+        if (args.demo and args.before is not None) or (not args.demo and
+                (args.after is None or args.before == args.after == "-")):
+            raise Problem("USAGE", "Use diff BEFORE AFTER or diff --demo. Only one input may be -.")
     if args.command == "query" and args.demo:
         parser.error("query needs a real target")
     if args.command in ("pr", "brief"):
@@ -735,6 +1030,9 @@ def render(data, show_all=False):
     if "query" in data:
         print(data["query"])
         print(json.dumps(data["variables"]))
+        return
+    if "changes" in data:
+        render_diff(data)
         return
     if "items" in data:
         render_queue(data)
@@ -772,6 +1070,11 @@ def main(argv=None):
         args = parse(argv)
         if args.command == "doctor":
             data = doctor(args.demo)
+        elif args.command == "diff":
+            data = (example_diff() if args.demo else
+                    report_diff(read_report(args.before), read_report(args.after)))
+            if data["changes"] or data["limited"]:
+                code = 2
         elif args.command == "repo":
             data = demo_queue(args.limit) if args.demo else repo_report(args.target, args.limit)
             if (data["truncated"] or data["annotations_partial"] or

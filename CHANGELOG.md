@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0 — local candidate
+
+- Compare two saved summaries, repository scans or CI-only reports with `diff BEFORE AFTER`. Use `-` for one piped input or `diff --demo` to try it offline.
+- Track changes on the same commit, including review decisions, unresolved thread counts and replacement job IDs. An item leaving a scan has an unknown outcome.
+- Exit 2 signals changes or limited coverage. The command accepts earlier 0.3 summaries with an explicit warning for the missing live branch tip. Existing commands and their exit codes are unchanged.
+
 ## 0.4.0 — local candidate
 
 - Use `repo OWNER/REPO` for a bounded read of open pull requests. Compare repeated failure annotations and shared closing issues. Each PR includes a suggested next step. Try `repo --demo` offline.

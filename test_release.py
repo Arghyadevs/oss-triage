@@ -55,6 +55,21 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(len(result.splitlines()), 1)
         self.assertIn(result, (ROOT / "README.md").read_text(encoding="utf-8"))
 
+    def test_offline_diff_matches_readme_and_both_launchers(self):
+        summary = self.run_offline("diff", "--demo", expected=2).strip()
+        self.assertIn(summary, (ROOT / "README.md").read_text(encoding="utf-8"))
+        self.assertEqual(len(summary.splitlines()), 3)
+        if os.name == "posix":
+            for launcher in ("oss-triage", "oss-triage-checks"):
+                with self.subTest(launcher=launcher):
+                    result = self.run_offline("diff", "--demo", launcher=launcher, expected=2)
+                    self.assertEqual(result.strip(), summary)
+        with tempfile.TemporaryDirectory() as folder:
+            missing = str(Path(folder) / "SECRET.json")
+            error = self.run_offline("diff", "--json", missing, "-", expected=1)
+        self.assertNotIn("SECRET", error)
+        self.assertEqual(json.loads(error)["error"], "INVALID_REPORT")
+
     def test_queue_demo_is_standalone_and_actionable(self):
         result = self.run_offline("repo", "--demo", expected=2)
         self.assertIn("4/4 open", result)

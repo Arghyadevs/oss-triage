@@ -19,7 +19,7 @@ From the project root, run
 python3 -B -m unittest discover -v
 ```
 
-No sign-in, network access or additional packages are required. The tests use synthetic PRs. Start with a failing regression in `test_brief.py` for summary behavior, `test_queue.py` for repository scans or `test_checks.py` for CI-only behavior.
+No sign-in, network access or additional packages are required. The tests use synthetic PRs. Start with a failing regression in `test_brief.py` for summary behavior, `test_queue.py` for repository scans, `test_checks.py` for CI-only behavior or `test_diff.py` for saved report comparisons.
 
 ## Verify a source release
 

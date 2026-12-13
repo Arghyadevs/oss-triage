@@ -12,6 +12,11 @@ For a repository, start with `oss-triage-checks repo OWNER/REPO --json`. Check
 Treat matching annotations and shared closing issues as leads. Verify the source jobs
 or compare the diffs before inferring a common cause or calling work a duplicate.
 
+When two saved reports are available, use `oss-triage-checks diff BEFORE AFTER --json`
+offline. Inspect `changes` and `limits` for both inputs. Exit 2 indicates changes or
+limited coverage. Exit 0 can include unchanged blockers. A new check ID alone does
+not prove a rerun. A PR leaving a scan does not establish a merge.
+
 For one PR, use the user's exact URL or quoted `OWNER/REPO#NUMBER`. Pass the expected
 head as `--sha` when available. The `query` command prints the CI-only GraphQL
 query and resolved variables offline.

@@ -2,7 +2,7 @@
 
 **Your PR has green checks. What still needs attention?**
 
-Check one revision or scan a repository for repeated CI failures, related PRs and who could help next. Read-only, with Python 3.9+ and your existing GitHub CLI login. No Python packages to install.
+Check a pull request, compare what changed since yesterday or find the same CI failure across a repository. Read-only, with Python 3.9+ and your existing GitHub CLI login. No Python packages to install.
 
 ```sh
 ./oss-triage 'python/cpython#163314'
@@ -27,6 +27,27 @@ python3 -IB pr_checks.py --demo
 ```
 
 The demo exits **2** on purpose. Resolve the conflict first. Someone has already requested a review.
+
+## What changed since the last check?
+
+Try `./oss-triage diff --demo` offline. Only two of the four example PRs changed.
+
+```text
+[DEMO] example/widgets | 4/4 open | 2 changed · 2 unchanged
+#10 @aaaaaaa | CI FAIL → PASS · 4/4 passed
+#7 @7777777 | mergeability conflicting → mergeable
+```
+
+Save a report once, then pipe in a later check. Run the two commands at different times. Use a fresh filename for each saved report.
+
+```sh
+./oss-triage repo litestar-org/polyfactory --json > morning.json
+./oss-triage repo litestar-org/polyfactory --json | ./oss-triage diff morning.json -
+```
+
+Already have two reports? Run `./oss-triage diff morning.json afternoon.json`. The comparison stays offline. It also works with two summaries of the same PR, or two `pr --json` reports for job-level changes. Compare like with like.
+
+A PR that leaves a scan might have merged, closed or simply slipped past the limit. Check its link. Exit 2 means something changed or coverage was limited. A quiet comparison can still contain unchanged failures. [See the comparison rules](USAGE.md#compare-two-reports).
 
 ## Triage a repository
 

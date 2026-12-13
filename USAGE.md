@@ -50,6 +50,40 @@ For example, the demo includes `{"url":"https://github.com/example/widgets/issue
 
 Exit 2 indicates an action or partial coverage. Exit 0 includes an empty queue. Exit 1 indicates invalid input, a failed read or inconsistent data. For example, `./oss-triage repo owner --json` returns `{"error":"INVALID_REPO","message":"Use OWNER/REPO."}` without a live call.
 
+## Compare two reports
+
+Use `diff BEFORE AFTER` to compare saved CLI JSON. The first report is the baseline. The command never calls GitHub or writes a file. The shell redirection in this example creates the files. Choose unused names in a private directory. Saving a report can return 2 with useful JSON when a PR needs attention.
+
+```sh
+./oss-triage 'litestar-org/polyfactory#945' --json > before.json
+# Run the second check later.
+./oss-triage 'litestar-org/polyfactory#945' --json > after.json
+./oss-triage diff before.json after.json
+./oss-triage diff before.json after.json --json
+```
+
+One argument can be `-` for standard input. With two saved files, even a machine without `gh` can compare them. Try `./oss-triage diff --demo` for a built-in example.
+
+| Inputs | What changes are reported |
+| --- | --- |
+| Two PR summaries | Head, base, branch tip, PR and draft state, CI verdict and counts, skipped and neutral totals, first failure, review decision, request count, unresolved thread count and GitHub merge signals |
+| Two `repo` scans | Summary fields per PR plus closing issue references, failed CheckRun changes, partial fields and entries entering or leaving the scan |
+| Two `pr` reports | Head, CI and rollup, counts, requested checks, expected groups and individual job results or IDs |
+
+Both reports must use the same command mode and repository, and the same PR for individual reports. Demo data is separate from live data. PR numbers, job types and exact job names identify rows. Titles, PR ordering, provider URLs, annotations, suggested roles and derived group labels are outside the comparison. A summary can miss a job swap when the counts and first failure stay the same. Save CI-only reports when job identity matters.
+
+A changed job ID is a clue. Confirm reruns in GitHub Actions. In a repository scan only failed CheckRuns have individual IDs. A job missing from the failure list could be pending, cancelled or absent. In CI-only mode, duplicate names preserve the complete list of results. Human output shows up to eight changed job groups per PR and omits ID-only churn on a new head. JSON retains every tracked change.
+
+**Reading the result**
+
+- Exit 0 means the tracked values are unchanged with no reported coverage limits. An unchanged PR may still be blocked.
+- Exit 2 means at least one change or a limit in either report. Truncated scans, partial lists, incomplete annotations and unavailable thread counts are flagged. Version 0.3 summaries lack `target_sha`. The tool flags this gap and compares the other fields.
+- Exit 1 means the reports are incompatible, invalid or unreadable. Each input must be a local UTF-8 JSON report up to 8 MiB. Error reports are rejected. The tool cannot authenticate saved data or verify when it was collected.
+
+The JSON result contains `mode`, `repository`, `number` (null for a repository), `demo`, before and after counts, `limited`, `limits`, `unchanged` and `changes`. Each change has a PR number, URL, head and status. A `changed` item gives `fields` with before/after values and `jobs` with result lists, `ids_changed` and `results_reassigned`. The latter identifies different results across the same IDs when the totals stayed equal. For `entered_scan` and `left_scan`, the head comes from the side where that PR was visible. Visibility changes alone cannot establish that a PR was opened, closed or merged.
+
+Keep inputs and output private when names, check labels or references are sensitive. The tool omits raw PR titles and job URLs from comparisons.
+
 ## CI-only mode
 
 Verify one pull request's CI at a specific commit. Pass a GitHub PR link or use `owner/repo#number`. Each invocation reads one

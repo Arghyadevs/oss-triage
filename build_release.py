@@ -30,6 +30,7 @@ FILES = (
     "pr_checks.py",
     "test_brief.py",
     "test_checks.py",
+    "test_diff.py",
     "test_queue.py",
     "test_release.py",
 )
