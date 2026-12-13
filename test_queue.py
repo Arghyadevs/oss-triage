@@ -121,6 +121,15 @@ class QueueTests(unittest.TestCase):
         self.assertEqual((code, row["ci"], row["unresolved_threads"]), (2, "UNKNOWN", None))
         self.assertEqual(row["partial"], ["checks", "threads", "issues"])
 
+    def test_partial_review_evidence_keeps_the_author_action(self):
+        data = queue(pull(7, job(), reviewDecision="CHANGES_REQUESTED", latestReviews=None))
+        with patch.object(cli, "graphql", return_value=data):
+            code, report = invoke("repo", "example/widgets")
+        row = report["items"][0]
+        self.assertEqual((code, row["next_actor"], row["partial"]), (2, "author", ["reviews"]))
+        self.assertEqual(row["actions"], ["ADDRESS_CHANGES"])
+        self.assertTrue(cli.report_diff(report, report)["limited"])
+
     def test_different_next_actors_and_no_untrusted_display_codes(self):
         data = queue(pull(6, job(), isDraft=True), pull(5, job(), mergeStateStatus="BLOCKED"),
                      pull(4, job(), reviewDecision="CHANGES_REQUESTED"), pull(3, state=None),

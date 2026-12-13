@@ -27,6 +27,12 @@ def threads(*resolved, more=False):
                 nodes=[dict(id=str(i), isResolved=flag) for i, flag in enumerate(resolved)])
 
 
+def reviews(*commits):
+    return dict(totalCount=len(commits), nodes=[
+        dict(state="CHANGES_REQUESTED", commit={"oid": oid} if oid else None)
+        for oid in commits])
+
+
 class BriefTests(unittest.TestCase):
     def test_reported_base_is_distinct_from_live_target(self):
         meta = dict(baseRef={"target": {"oid": "c"*40}}, mergeable="CONFLICTING",
@@ -155,6 +161,92 @@ class BriefTests(unittest.TestCase):
             code, r = self.brief(response(job(), total=2, after="x"),
                                  response(job(uid="next"), total=2, meta=changes))
             self.assertEqual((code, r["error"]), (1, "INCOMPLETE"))
+
+    def test_request_precedes_unknown_ci_without_hiding_threads(self):
+        meta = dict(reviewDecision="CHANGES_REQUESTED", reviewThreads=threads(False, False),
+                    mergeStateStatus="BEHIND", latestReviews=reviews("e" * 40))
+        code, report = self.brief(response(state=None, meta=meta))
+        self.assertEqual((code, report["ci"]), (2, "UNKNOWN"))
+        self.assertEqual(report["actions"], [
+            "ADDRESS_CHANGES", "VERIFY_CI", "CHECK_THREADS", "CHECK_BASE"])
+        self.assertEqual(report["change_request_commits"], ["e" * 40])
+        line = cli.brief_line(report)
+        self.assertIn("Compare requested changes on eeeeeee with this head", line)
+        self.assertIn("Verify incomplete checks", line)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_request_distinguishes_the_current_head_and_mixed_revisions(self):
+        for commits, label in [([SHA], "requested changes on this head"),
+                               ([SHA, "c" * 40, SHA], "requested changes on 2 commits"),
+                               ([SHA[:7] + "b" * 33], "aaaaaaab")]:
+            with self.subTest(commits=commits):
+                meta = dict(reviewDecision="CHANGES_REQUESTED", latestReviews=reviews(*commits))
+                code, report = self.brief(response(job(), meta=meta))
+                self.assertEqual((code, report["actions"]), (2, ["ADDRESS_CHANGES"]))
+                self.assertEqual(report["change_request_commits"], sorted(set(commits)))
+                self.assertIn(label, cli.brief_line(report))
+        with patch.object(cli, "graphql", return_value=response(job(), meta=meta)):
+            self.assertEqual(invoke("pr", REF)[0], 0)
+        self.assertNotIn("latestReviews", cli.QUERY)
+        self.assertNotIn("latestReviews", cli.PINS_QUERY)
+
+    def test_missing_review_evidence_keeps_the_request_open(self):
+        other = reviews(SHA)
+        other["nodes"][0]["state"] = "APPROVED"
+        partial = dict(reviews(*([SHA] * 10)), totalCount=11)
+        for data in [None, reviews(), reviews(None), reviews(SHA, None), other, partial]:
+            with self.subTest(data=data):
+                meta = dict(reviewDecision="CHANGES_REQUESTED", latestReviews=data)
+                code, report = self.brief(response(job(), meta=meta))
+                self.assertEqual((code, report["actions"]), (2, ["ADDRESS_CHANGES"]))
+                self.assertIsNone(report["change_request_commits"])
+                self.assertIn("Check requested changes against this head", cli.brief_line(report))
+                self.assertTrue(cli.report_diff(report, report)["limited"])
+
+    def test_request_commit_and_context_must_be_consistent(self):
+        def page_with(oid, uid="a", **kwargs):
+            meta = dict(reviewDecision="CHANGES_REQUESTED", latestReviews=reviews(oid))
+            return response(job(uid=uid), meta=meta, **kwargs)
+        code, error = self.brief(page_with("e" * 40, total=2, after="next"),
+                                 page_with(SHA, "b", total=2))
+        self.assertEqual((code, error["error"]), (1, "INCOMPLETE"))
+        code, error = self.brief(page_with("untrusted\\nvalue"))
+        self.assertEqual((code, error["error"]), (1, "INCOMPLETE"))
+        self.assertNotIn("untrusted", str(error))
+
+    def test_request_does_not_displace_conflict_or_failed_job(self):
+        meta = dict(reviewDecision="CHANGES_REQUESTED", mergeStateStatus="DIRTY",
+                    mergeable="CONFLICTING", latestReviews=reviews(SHA))
+        code, report = self.brief(response(job("unit", "FAILURE"), state="FAILURE", meta=meta))
+        self.assertEqual((code, report["actions"]),
+                         (2, ["RESOLVE_CONFLICT", "CHECK_FAILURE", "ADDRESS_CHANGES"]))
+
+    def test_historical_changes_do_not_override_current_review_or_closure(self):
+        for state, decision, expected in [("MERGED", "CHANGES_REQUESTED", ["MERGED"]),
+                                          ("CLOSED", "CHANGES_REQUESTED", ["CLOSED"]),
+                                          ("OPEN", "APPROVED", [])]:
+            with self.subTest(state=state):
+                meta = dict(state=state, reviewDecision=decision, latestReviews=reviews("e" * 40))
+                code, report = self.brief(response(job(), meta=meta))
+                self.assertEqual(code, 2 if expected else 0)
+                self.assertEqual(report["actions"], expected)
+                self.assertEqual(report["change_request_commits"], [])
+                self.assertNotIn("eeeeeee", cli.brief_line(report))
+
+    def test_request_diff_preserves_evidence_and_accepts_previous_reports(self):
+        def summary(oid):
+            meta = dict(reviewDecision="CHANGES_REQUESTED", latestReviews=reviews(oid))
+            return self.brief(response(job(), meta=meta))[1]
+        old, new = summary("e" * 40), summary(SHA)
+        diff = cli.report_diff(old, new)
+        field = diff["changes"][0]["fields"]["change_request_commits"]
+        self.assertEqual(field, dict(before=["e" * 40], after=[SHA]))
+        self.assertIn("eeeeeee", cli.format_change("change_request_commits", field))
+        del old["change_request_commits"]
+        self.assertTrue(cli.report_diff(old, new)["limited"])
+        for invalid in [[], [SHA, SHA], ["invalid"], ["a" * 40] * 11, "bad"]:
+            with self.subTest(invalid=invalid), self.assertRaises(cli.Problem):
+                cli.report_diff(dict(old, change_request_commits=invalid), new)
 
     def test_actionable_and_uncertain_results(self):
         for meta, action in [

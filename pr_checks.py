@@ -9,7 +9,7 @@ import sys
 import unicodedata
 from collections import Counter, defaultdict
 
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 PROGRAM = "oss-triage-checks" if os.path.basename(sys.argv[0]) == "oss-triage-checks" else "oss-triage"
 MAX_PAGES = 10
 QUERY = """query PRChecks($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
@@ -42,6 +42,7 @@ QUERY = """query PRChecks($owner: String!, $repo: String!, $number: Int!, $curso
 BASE_FIELDS = "headRefOid baseRefName baseRefOid baseRef { target { oid } }"
 BRIEF_FIELDS = BASE_FIELDS + """ state isDraft
       mergeable mergeStateStatus reviewDecision
+      latestReviews(first: 10) { totalCount nodes { state commit { oid } } }
       reviewRequests(first: 1) { totalCount }
       reviewThreads(first: 100) {
         totalCount
@@ -251,6 +252,30 @@ def workflow_actions(pr):
     return sorted(actions, key=lambda a: a["url"])
 
 
+def change_request_commits(pr):
+    """Only a complete set of visible change requests can identify reviewed commits."""
+    if pr["state"] != "OPEN" or pr["reviewDecision"] != "CHANGES_REQUESTED":
+        return []
+    reviews = pr.get("latestReviews")
+    if reviews is None:
+        return None
+    total, nodes = reviews["totalCount"], reviews["nodes"]
+    validate(natural(total) and isinstance(nodes, list) and len(nodes) == min(total, 10))
+    if total > len(nodes):
+        return None
+    commits = set()
+    for review in nodes:
+        validate(printable(review["state"]))
+        if review["state"] != "CHANGES_REQUESTED":
+            continue
+        commit = review["commit"]
+        if commit is None:
+            return None
+        validate(valid_sha(commit["oid"]))
+        commits.add(commit["oid"])
+    return sorted(commits) or None
+
+
 def pr_context(pr):
     """The context is pinned alongside the head and checked across every page."""
     state, draft = pr["state"], pr["isDraft"]
@@ -264,6 +289,7 @@ def pr_context(pr):
     return dict(base_info(pr), state=state, draft=draft, mergeable=merge,
                 merge_state=merge_state, review=review, review_requests=requested,
                 unresolved_threads=unresolved_count(pr["reviewThreads"]),
+                change_request_commits=change_request_commits(pr),
                 workflow_actions=workflow_actions(pr))
 
 
@@ -282,7 +308,11 @@ def brief_report(ci, context):
             actions.append("CHECK_WORKFLOW")
         if ci["decision"] in ("WAIT", "FAIL"):
             actions.append("WAIT_CI" if ci["decision"] == "WAIT" else "CHECK_FAILURE")
-        elif ci["decision"] == "UNKNOWN" and not context.get("workflow_actions"):
+        # An explicit change request gives the author something to check even if CI is silent.
+        review = context["review"]
+        if review == "CHANGES_REQUESTED":
+            actions.append("ADDRESS_CHANGES")
+        if ci["decision"] == "UNKNOWN" and not context.get("workflow_actions"):
             actions.append("VERIFY_CI")
         if context["draft"]:
             actions.append("DRAFT")
@@ -290,10 +320,7 @@ def brief_report(ci, context):
             actions.append("VERIFY_THREADS")
         elif context["unresolved_threads"]:
             actions.append("CHECK_THREADS")
-        review = context["review"]
-        if review == "CHANGES_REQUESTED":
-            actions.append("ADDRESS_CHANGES")
-        elif not context["draft"] and review == "REVIEW_REQUIRED":
+        if not context["draft"] and review == "REVIEW_REQUIRED":
             actions.append("REVIEW_REQUESTED" if context["review_requests"] else "GET_REVIEW")
         elif not context["draft"] and review is None:
             actions.append("VERIFY_REVIEWS")
@@ -322,12 +349,17 @@ def brief_report(ci, context):
                 counts=ci["counts"], first_failure=failed, actions=actions)
 
 
+def prefix_width(commits):
+    """Keep abbreviated commit IDs distinguishable within one comparison."""
+    distinct = set(commits)
+    return next(n for n in range(7, 41) if len({s[:n] for s in distinct}) == len(distinct))
+
+
 def base_label(data):
     base, target = data["base_sha"], data["target_sha"]
     if target is None or target == base:
         return ""
-    # Prefixes must be distinguishable even for two similar SHAs.
-    width = next(n for n in range(7, 41) if base[:n] != target[:n])
+    width = prefix_width((base, target))
     return f" | base {base[:width]} · {data['base'][:40]} now {target[:width]}"
 
 
@@ -339,6 +371,19 @@ def workflow_label(item):
     more = f" (+{len(runs) - 1} more)" if len(runs) > 1 else ""
     return (f"Action required on this head · 0 jobs · attempt {first['attempt']} · "
             f"{first['url']}{more}")
+
+
+def change_request_label(item):
+    commits = item.get("change_request_commits")
+    if not commits:
+        return "Check requested changes against this head"
+    if len(commits) > 1:
+        return f"Check requested changes on {len(commits)} commits"
+    reviewed, head = commits[0], item["head"]
+    if reviewed == head:
+        return "Address requested changes on this head"
+    width = prefix_width((reviewed, head))
+    return f"Compare requested changes on {reviewed[:width]} with this head"
 
 
 def brief_line(data):
@@ -363,7 +408,7 @@ def brief_line(data):
         "VERIFY_MERGE_STATE": "Verify merge state on GitHub",
         "VERIFY_BASE": "Verify the missing target branch",
         "VERIFY_REVIEWS": "Verify review status",
-        "ADDRESS_CHANGES": "Address requested changes",
+        "ADDRESS_CHANGES": change_request_label(data),
         "VERIFY_CONFLICTS": "Recheck merge status",
         "MERGED": "Already merged",
         "CLOSED": "PR closed",
@@ -445,7 +490,7 @@ def demo_snapshot(brief=False):
             node["conclusion"] = "SUCCESS"
         context = dict(base="main", base_sha="2" * 40, target_sha="2" * 40, state="OPEN", draft=False,
                        mergeable="CONFLICTING", merge_state="DIRTY", review="REVIEW_REQUIRED",
-                       review_requests=1, unresolved_threads=0)
+                       review_requests=1, unresolved_threads=0, change_request_commits=[])
     return ("https://github.com/example/widgets/pull/7", "1" * 40,
             "SUCCESS" if brief else "FAILURE", nodes), context
 
@@ -611,6 +656,8 @@ def queue_item(pr):
         gaps.append("workflows")
     if item["unresolved_threads"] is None:
         gaps.append("threads")
+    if item["change_request_commits"] is None:
+        gaps.append("reviews")
     refs = pr["closingIssuesReferences"]
     validate(type(refs["totalCount"]) is int and len(refs["nodes"]) == min(10, refs["totalCount"]))
     issues = [node["url"] for node in refs["nodes"]]
@@ -751,6 +798,8 @@ def render_queue(data):
         failed = " " + item["first_failure"][:40] if item["first_failure"] else ""
         print(f"  CI {item['ci']}{failed} · {item['merge_state']} | {item['next_actor']} · "
               f"{item['next_step']}{base_label(item)}{gaps}")
+        if "ADDRESS_CHANGES" in item["actions"]:
+            print("  " + change_request_label(item))
         if item.get("workflow_actions"):
             print("  " + workflow_label(item))
 
@@ -847,6 +896,16 @@ def summary_signals(item, limits):
     else:
         validate(natural(item["unresolved_threads"]))
     fields = {k: item[k] for k in SUMMARY_FIELDS if k != "target_sha" or k in item}
+    active = item["state"] == "OPEN" and item["review"] == "CHANGES_REQUESTED"
+    commits = item.get("change_request_commits")
+    if commits is None:
+        if active:
+            limits.add("incomplete reviews")
+    else:
+        validate(isinstance(commits, list) and len(commits) <= 10 and
+                 bool(commits) == active and all(valid_sha(oid) for oid in commits))
+        validate(commits == sorted(set(commits)))
+        fields["change_request_commits"] = commits
     runs = item.get("workflow_actions")
     if runs is None:
         if item["state"] == "OPEN" and not sum(item["counts"].values()):
@@ -903,7 +962,7 @@ def report_side(data):
         if mode == "repo":
             validate(type(item["number"]) is int and item["number"] == n and item["state"] == "OPEN")
             validate(isinstance(item["partial"], list))
-            validate(all(gap in ("checks", "issues", "threads", "workflows") for gap in item["partial"]))
+            validate(all(gap in ("checks", "issues", "threads", "workflows", "reviews") for gap in item["partial"]))
             validate_issues(item["issues"])
             fields["issues"] = sorted(item["issues"])
             jobs = job_map(item["failures"], failed_only=True)
@@ -973,6 +1032,12 @@ def format_change(key, values):
     before, after = values["before"], values["after"]
     if key == "counts":
         return ", ".join(f"{k.lower()} {before[k]} → {after[k]}" for k in ORDER if before[k] != after[k])
+    if key == "change_request_commits":
+        width = prefix_width(before + after)
+
+        def revisions(commits):
+            return ", ".join(s[:width] for s in commits) or "none"
+        return f"requested changes on {revisions(before)} → {revisions(after)}"
     if key == "workflow_actions":
         def runs(values):
             return ", ".join(f"run {uid} attempt {n}" for uid, n in values) or "none observed"

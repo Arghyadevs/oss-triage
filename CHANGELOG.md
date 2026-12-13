@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.0 — local candidate
+
+- Check explicit change requests before investigating inconclusive CI in a PR summary. When the review is on a different commit, compare it with the current head. Workflow and thread warnings remain visible.
+- Show reviewed commit IDs in `brief` and `repo`, and track changes to those IDs in `diff`. A missing or partial review history keeps the request open. The CI-only query and exit codes are unchanged.
+
 ## 0.6.0 — local candidate
 
 - On open PRs with no checks, `brief` and `repo` can identify a GitHub Actions run on the same head that ended with `ACTION_REQUIRED` and zero jobs. CI stays unknown. Inspect the run before deciding what to do.

@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 import pr_checks as cli
-from test_brief import REF, response
+from test_brief import REF, response, reviews
 from test_checks import URL, invoke, job
 from test_queue import pull, queue
 
@@ -68,6 +68,21 @@ class WorkflowTests(unittest.TestCase):
             cli.render_queue(data)
         self.assertIn(RUN, output.getvalue())
         self.assertIn(RUN[:-2] + "24", output.getvalue())
+
+    def test_review_context_does_not_hide_an_action_required_run(self):
+        signals = dict(reviewDecision="CHANGES_REQUESTED", latestReviews=reviews("b" * 40))
+        r = self.brief(suite(), signals=signals)
+        self.assertEqual(r["actions"], ["CHECK_WORKFLOW", "ADDRESS_CHANGES"])
+        data = attach(pull(7, state=None, **signals), suite())
+        with patch.object(cli, "graphql", return_value=queue(data)):
+            code, report = invoke("repo", "example/widgets")
+        self.assertEqual(code, 2)
+        self.assertEqual(report["items"][0]["change_request_commits"], ["b" * 40])
+        text = io.StringIO()
+        with contextlib.redirect_stdout(text):
+            cli.render_queue(report)
+        self.assertIn("bbbbbbb", text.getvalue())
+        self.assertIn(RUN, text.getvalue())
 
     def test_missing_or_unrelated_signals_do_not_imply_a_gate(self):
         other = {"totalCount": 1, "nodes": [{"url": URL[:-1] + "8"}]}

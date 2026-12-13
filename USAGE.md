@@ -9,7 +9,7 @@ Pass a GitHub pull request URL or a quoted `owner/repo#number` reference. The `b
 ./oss-triage-checks brief --demo
 ```
 
-The CLI returns its own JSON object. A PR summary includes `url`, `head`, `base`, `base_sha`, `target_sha`, `state`, `draft`, `mergeable`, `merge_state`, `review`, `review_requests`, `unresolved_threads`, `ci`, `counts`, `skipped`, `neutral`, `rollup`, `first_failure`, `demo` and an ordered `actions` list. The first failure follows the sorted report, giving non-cancelled failures priority. Skip and neutral counts are subsets of `counts.UNKNOWN`. Avoid double-counting them.
+The CLI returns its own JSON object. A PR summary includes `url`, `head`, `base`, `base_sha`, `target_sha`, `state`, `draft`, `mergeable`, `merge_state`, `review`, `review_requests`, `change_request_commits`, `unresolved_threads`, `ci`, `counts`, `skipped`, `neutral`, `rollup`, `first_failure`, `demo` and an ordered `actions` list. The first failure follows the sorted report, giving non-cancelled failures priority. Skip and neutral counts are subsets of `counts.UNKNOWN`. Avoid double-counting them.
 
 `base_sha` keeps the PR's `baseRefOid`. The current branch tip comes from `baseRef.target.oid` in `target_sha`. A missing base ref returns a null target. Use the live tip for a current branch comparison. Neither value alone establishes a merge base, commit count or conflict.
 
@@ -19,7 +19,7 @@ The CLI returns its own JSON object. A PR summary includes `url`, `head`, `base`
 | `CHECK_FAILURE` / `WAIT_CI` / `VERIFY_CI` | Inspect a failed, running or inconclusive check. |
 | `CHECK_WORKFLOW` | Ask a maintainer to inspect an action-required workflow on this head. GitHub reported zero jobs for that suite. |
 | `DRAFT` | The PR is still a draft. |
-| `ADDRESS_CHANGES` | Reviewers requested changes. |
+| `ADDRESS_CHANGES` | Check the requested changes against the current head. |
 | `GET_REVIEW` / `REVIEW_REQUESTED` | A review is required. The second value means a request is already outstanding. |
 | `CHECK_THREADS` | Read unresolved review discussions. These may include outdated lines. |
 | `VERIFY_THREADS` | The thread list is partial. The unresolved count is null. |
@@ -32,6 +32,14 @@ The CLI returns its own JSON object. A PR summary includes `url`, `head`, `base`
 A null review decision can occur when reviews are optional. A pending review request does not prove anyone has started reviewing. An unresolved thread does not identify the cause of a block.
 
 The summary reads up to 100 review threads, using only their IDs and resolution flags. Each page of checks must agree on the head, base, rollup, count and summarized review and merge signals. GitHub may change between requests. See the [GitHub PR field definitions](https://docs.github.com/en/graphql/reference/pulls) and [exit codes](README.md#use-it-in-a-script).
+
+### When the reviewer saw a different commit
+
+On an open PR with `CHANGES_REQUESTED`, check what changed since the review before editing. For example, if the PR is at `aaaaaaa` and the report names `bbbbbbb`, compare those revisions and read the feedback on GitHub. A new commit alone cannot tell you which comments it addresses. Even zero unresolved threads can coexist with a change request.
+
+In `brief`, a change request comes before inconclusive CI. Conflicts, a missing target branch, a workflow requiring action and failed or pending checks keep their priority. A request for review is a separate signal.
+
+The summary and repository scan read up to ten latest reviews in the existing query, using only the state and commit ID. In JSON, `change_request_commits` contains the distinct sorted commit IDs of visible change requests. It is empty when there is no active change decision on an open PR. Under `CHANGES_REQUESTED`, a partial page, missing commit or lack of matching reviews yields `null`. The request stays visible. The offline diff marks coverage as limited when the relevant IDs are unavailable, including in earlier summaries.
 
 ### When no checks appear
 
@@ -58,7 +66,7 @@ After someone acts, use the CI-only command to verify the **current** head and t
 Use `OWNER/REPO` or `--demo`. The scan walks the newest open PRs by creation time, eight per page. `--limit` accepts 1–100 and defaults to 50. The result has `repository`, `demo`, `total`, `scanned`, `truncated`, `annotations_partial`, CI `counts` by PR, `items`, `shared_issues` and `shared_failures`. A truncated scan covers only the reported prefix. A second read checks the open total, ordered numbers, heads, base revisions and live targets. A changed queue yields an error without items. CI and reviews can still change during a scan.
 
 - Each item includes the PR summary plus `number`, `title`, `issues`, `failures`, `partial`, `next_actor` and `next_step`. The suggested actor is the author, reviewer, maintainer, an investigator or CI. No role is assigned. A conflict, draft or open review thread can take priority over a shared failure. See `actions` for all detected signals.
-- Each PR covers up to 100 checks, 100 review threads and ten closing issue references. Look for `checks`, `threads`, `issues` or `workflows` in `partial`. The last value means workflow evidence for an empty check panel was incomplete. A partial set of successful checks never returns PASS. Use the single PR command to page through up to 1,000 checks.
+- Each PR covers up to 100 checks, 100 review threads and ten closing issue references. Look for `checks`, `threads`, `issues`, `reviews` or `workflows` in `partial`. The `reviews` flag marks incomplete change request evidence. The `workflows` flag marks incomplete workflow evidence for an empty check panel. A partial set of successful checks never returns PASS. Use the single PR command to page through up to 1,000 checks.
 - `shared_issues` groups distinct PRs that GitHub links to the same issue for closure. A mention in prose can be missed. Compare implementations before treating them as duplicates.
 - `failures` lists CheckRuns with the FAILURE conclusion. Counts also include cancelled jobs, timeouts and classic statuses. For grouping, the CLI compares up to three annotations on each of the first 100 distinct failed runs in batches of 20. Missing run nodes or results beyond those limits set `annotations_partial`. Exact matching failure messages after trimming yield a group with a safe `label`, PR numbers and one job example per PR. Plain process exit codes are ignored. Confirm the cause using the linked jobs. An empty group list does not rule out shared causes.
 
@@ -84,7 +92,7 @@ One argument can be `-` for standard input. With two saved files, even a machine
 
 | Inputs | What changes are reported |
 | --- | --- |
-| Two PR summaries | Head, base, branch tip, PR and draft state, CI verdict and counts, skipped and neutral totals, first failure, review decision, request count, unresolved thread count and GitHub merge signals |
+| Two PR summaries | Head, base, branch tip, PR and draft state, CI verdict and counts, skipped and neutral totals, first failure, review decision, reviewed commits for change requests, request count, unresolved thread count and GitHub merge signals |
 | Two `repo` scans | Summary fields per PR plus closing issue references, failed CheckRun changes, partial fields and entries entering or leaving the scan |
 | Two `pr` reports | Head, CI and rollup, counts, requested checks, expected groups and individual job results or IDs |
 
