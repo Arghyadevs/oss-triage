@@ -79,6 +79,12 @@ For live reads, use an existing [GitHub CLI](https://cli.github.com/) login for 
 
 Use `python3 -IB pr_checks.py` in place of `./oss-triage` if your shell cannot run the launcher. The earlier `oss-triage-checks` command still works.
 
+### Find the failed job in a large matrix
+
+Look for `1 failed, 3 cancelled`. Follow the link beside **Check** to open the failed job, even when a cancelled job has the same name. The summary shows one job. To see every failure and cancellation, run `./oss-triage pr 'owner/repo#123'` with your PR number.
+
+If a job has no visible GitHub link, the summary keeps its name. When all the unsuccessful jobs were cancelled, check why the workflow stopped before changing code.
+
 ### Find the comment that needs attention
 
 When you see `Check 1 unresolved thread`, follow the link beside it. For a PR with several open threads, the terminal shows one available link. Add `--json` and look at `unresolved_thread_urls` for the rest. If GitHub hides a comment, the thread still counts. Open the PR's **Files changed** tab to check it.

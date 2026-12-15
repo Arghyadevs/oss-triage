@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import pr_checks as cli
-from test_checks import SHA, URL, invoke, job, page
+from test_checks import JOB_URL, SHA, URL, invoke, job, page
 
 REF = "example/widgets#7"
 
@@ -34,6 +34,63 @@ def reviews(*commits):
 
 
 class BriefTests(unittest.TestCase):
+    def test_link_follows_the_selected_job_across_pages_with_duplicate_names(self):
+        cancel = dict(job("test", "CANCELLED", "a"), detailsUrl=JOB_URL + "6")
+        failure = job("test", "FAILURE", "b")
+        code, data = self.brief(response(cancel, total=2, after="next", state="FAILURE"),
+                                response(failure, total=2, state="FAILURE"))
+        self.assertEqual((code, data["counts"]["FAIL"], len(self.calls)), (2, 2, 2))
+        self.assertEqual(data.get("first_failure_url"), JOB_URL)
+        self.assertEqual(data["cancelled"], 1)
+        line = cli.brief_line(data)
+        self.assertIn("1 failed, 1 cancelled", line)
+        self.assertIn("Check test · " + JOB_URL, line)
+        self.assertNotIn(cancel["detailsUrl"], line)
+
+    def test_unavailable_failure_link_never_borrows_another_jobs_link(self):
+        for url in (None, JOB_URL.rsplit("/job/", 1)[0], JOB_URL + "?secret",
+                    JOB_URL.replace("widgets", "other"), JOB_URL + "#secret",
+                    "https://example.org/secret", JOB_URL.replace("/45", "/0")):
+            with self.subTest(url=url):
+                first = dict(job("test", "FAILURE", "a"), detailsUrl=url)
+                code, data = self.brief(response(first, job("test", "FAILURE", "b"), state="FAILURE"))
+                self.assertEqual((code, data["first_failure"]), (2, "test"))
+                self.assertIsNone(data["first_failure_url"])
+                self.assertIn("2 failed", cli.brief_line(data))
+                self.assertNotIn("https://", cli.brief_line(data))
+                self.assertNotIn("secret", json.dumps(data))
+
+    def test_cancellation_only_and_no_failed_job(self):
+        code, data = self.brief(response(job("lint", "CANCELLED"), state="FAILURE"))
+        self.assertEqual((code, data["ci"], data["first_failure"]), (2, "FAIL", "lint"))
+        self.assertIn("1 cancelled", cli.brief_line(data))
+        self.assertNotIn("1 failed", cli.brief_line(data))
+        self.assertIn(JOB_URL, cli.brief_line(data))
+        for state in ("SUCCESS", "FAILURE"):
+            with self.subTest(state=state):
+                _, data = self.brief(response(job(), state=state))
+                self.assertIsNone(data["first_failure_url"])
+                self.assertEqual(data["cancelled"], 0)
+                self.assertNotIn(JOB_URL, cli.brief_line(data))
+
+    def test_status_context_cannot_supply_an_actions_job_link(self):
+        classic = dict(__typename="StatusContext", id="s", context="lint",
+                       state="ERROR", targetUrl=JOB_URL)
+        code, data = self.brief(response(classic, state="FAILURE"))
+        self.assertEqual((code, data["first_failure"]), (2, "lint"))
+        self.assertIsNone(data["first_failure_url"])
+        self.assertNotIn(JOB_URL, cli.brief_line(data))
+
+    def test_long_matrix_name_keeps_variant_and_legacy_check_link(self):
+        name = "Integration tests on Ubuntu / Python 3.12 / postgres"
+        link = "https://github.com/Example/Widgets/runs/123"
+        failed = dict(job(name, "FAILURE"), detailsUrl=link)
+        code, data = self.brief(response(failed, state="FAILURE"))
+        self.assertEqual((code, data["first_failure"], data["first_failure_url"]), (2, name, link))
+        self.assertIn("postgres · " + link, cli.brief_line(data))
+        _, closed = self.brief(response(failed, state="FAILURE", meta={"state": "CLOSED"}))
+        self.assertNotIn(link, cli.brief_line(closed))
+
     def test_reported_base_is_distinct_from_live_target(self):
         meta = dict(baseRef={"target": {"oid": "c"*40}}, mergeable="CONFLICTING",
                     mergeStateStatus="DIRTY")

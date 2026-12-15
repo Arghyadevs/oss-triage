@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import pr_checks as cli
 from test_brief import response, threads
-from test_checks import invoke, job
+from test_checks import JOB_URL, invoke, job
 
 
 def pull(n, *jobs, issues=(), state="SUCCESS", **signals):
@@ -30,6 +30,20 @@ def annotation(uid, message):
 
 
 class QueueTests(unittest.TestCase):
+    def test_queue_shows_the_failed_job_and_separates_cancellations(self):
+        pr = pull(9, job("build", "CANCELLED", "a"), job("unit", "TIMED_OUT", "b"),
+                  state="FAILURE")
+        with patch.object(cli, "graphql", side_effect=[queue(pr), queue(pr)]) as api:
+            code, report = invoke("repo", "example/widgets")
+        item, = report["items"]
+        self.assertEqual((code, item["first_failure"], item["failures"]), (2, "unit", []))
+        self.assertEqual((item.get("first_failure_url"), api.call_count), (JOB_URL, 2))
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            cli.render_queue(report)
+        self.assertIn("1 failed, 1 cancelled", output.getvalue())
+        self.assertIn("Check unit · " + JOB_URL, output.getvalue())
+
     def test_queue_renders_the_available_thread_link_for_each_pr(self):
         def item(number):
             review = threads(False, False)

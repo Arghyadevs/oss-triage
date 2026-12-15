@@ -9,7 +9,7 @@ import sys
 import unicodedata
 from collections import Counter, defaultdict
 
-VERSION = "0.9.0"
+VERSION = "0.10.0"
 PROGRAM = "oss-triage-checks" if os.path.basename(sys.argv[0]) == "oss-triage-checks" else "oss-triage"
 MAX_PAGES = 10
 QUERY = """query PRChecks($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
@@ -311,6 +311,17 @@ def pr_context(pr):
                 workflow_actions=workflow_actions(pr))
 
 
+def failure_url(pr_url, job):
+    """A run overview or a different job can send the reader to the wrong log."""
+    if not job or job["kind"] != "CheckRun" or not job["url"]:
+        return None
+    repo = pr_url.rsplit("/pull/", 1)[0]
+    path = r"/(?:actions/runs/[1-9][0-9]*/job|runs)/[1-9][0-9]*"
+    if re.fullmatch(re.escape(repo) + path, job["url"], re.ASCII | re.IGNORECASE):
+        return job["url"]
+    return None
+
+
 def brief_report(ci, context):
     """CI and review signals are independent. Neither determines branch rules."""
     actions = []
@@ -359,12 +370,14 @@ def brief_report(ci, context):
             actions.append("VERIFY_MERGE_STATE")
     # Fail-fast can cancel a job that sorts ahead of the one that actually failed.
     failures = [j for j in ci["jobs"] if j["decision"] == "FAIL"]
-    failed = next((j["name"] for j in failures if j["result"] != "CANCELLED"),
-                  failures[0]["name"] if failures else None)
+    failed = next((j for j in failures if j["result"] != "CANCELLED"),
+                  failures[0] if failures else None)
     results = Counter(j["result"] for j in ci["jobs"])
     return dict(context, url=ci["url"], head=ci["head"], demo=ci["demo"], ci=ci["decision"],
                 rollup=ci["rollup"], skipped=results["SKIPPED"], neutral=results["NEUTRAL"],
-                counts=ci["counts"], first_failure=failed, actions=actions)
+                cancelled=sum(j["result"] == "CANCELLED" for j in failures), counts=ci["counts"],
+                first_failure=failed["name"] if failed else None,
+                first_failure_url=failure_url(ci["url"], failed), actions=actions)
 
 
 def prefix_width(commits):
@@ -413,14 +426,34 @@ def thread_label(data):
     return label + " · " + next(iter(links.values()))
 
 
-def brief_line(data):
-    def short(value):
-        return value if len(value) <= 40 else value[:39] + "…"
+def short(value):
+    return value if len(value) <= 40 else value[:39] + "…"
 
-    failure = data["first_failure"]
+
+def failure_counts(data):
+    cancelled = data["cancelled"]
+    failed = data["counts"]["FAIL"] - cancelled
+    return ", ".join(f"{count} {kind}" for count, kind in
+                     ((failed, "failed"), (cancelled, "cancelled")) if count)
+
+
+def job_label(data):
+    if not data["first_failure"]:
+        return "Inspect failed CI"
+    name = data["first_failure"]
+    link = data["first_failure_url"]
+    if not link:
+        return "Check " + short(name)
+    # Matrix variants often differ only at the end of the name.
+    if len(name) > 32:
+        name = name[:15] + "…" + name[-16:]
+    return f"Check {name} · {link}"
+
+
+def brief_line(data):
     labels = {
         "RESOLVE_CONFLICT": "Resolve conflicts with " + short(data["base"]),
-        "CHECK_FAILURE": "Check " + short(failure) if failure else "Inspect failed CI",
+        "CHECK_FAILURE": job_label(data),
         "WAIT_CI": "Wait for CI",
         "VERIFY_CI": "Verify incomplete checks",
         "CHECK_WORKFLOW": "Maintainer to inspect workflow · " + workflow_label(data),
@@ -444,6 +477,9 @@ def brief_line(data):
     counts = data["counts"]
     total = sum(counts.values())
     jobs = f"{counts['PASS']}/{total} passed" if total else "no checks reported"
+    failures = failure_counts(data)
+    if failures:
+        jobs += ", " + failures
     if data.get("workflow_actions", []) is None:
         jobs += ", incomplete workflow evidence"
     for kind in ("skipped", "neutral"):
@@ -822,9 +858,12 @@ def render_queue(data):
     for item in data["items"]:
         gaps = " | partial " + ", ".join(item["partial"]) if item["partial"] else ""
         print(f"#{item['number']} @{item['head'][:7]} | {item['title'][:80]}")
-        failed = " " + item["first_failure"][:40] if item["first_failure"] else ""
-        print(f"  CI {item['ci']}{failed} · {item['merge_state']} | {item['next_actor']} · "
+        failures = failure_counts(item)
+        detail = f" · {failures}" if failures else ""
+        print(f"  CI {item['ci']}{detail} · {item['merge_state']} | {item['next_actor']} · "
               f"{item['next_step']}{base_label(item)}{gaps}")
+        if item["first_failure"]:
+            print("  " + job_label(item))
         if "ADDRESS_CHANGES" in item["actions"]:
             print("  " + change_request_label(item))
         if item.get("unresolved_thread_urls"):
@@ -921,6 +960,9 @@ def summary_signals(item, limits):
     validate(natural(item["skipped"]) and natural(item["neutral"]) and
              item["skipped"] + item["neutral"] <= item["counts"]["UNKNOWN"])
     fields = {k: item[k] for k in SUMMARY_FIELDS if k != "target_sha" or k in item}
+    if "cancelled" in item:
+        validate(natural(item["cancelled"]) and item["cancelled"] <= item["counts"]["FAIL"])
+        fields["cancelled"] = item["cancelled"]
     count = item["unresolved_threads"]
     validate(count is None or (natural(count) and count <= 100))
     # A zero count in a legacy report still identifies the empty set.
@@ -1004,7 +1046,7 @@ def report_side(data):
             validate_issues(item["issues"])
             fields["issues"] = sorted(item["issues"])
             jobs = job_map(item["failures"], failed_only=True)
-            validate(len(item["failures"]) <= counts["FAIL"])
+            validate(len(item["failures"]) <= counts["FAIL"] - item.get("cancelled", 0))
             fields["partial"] = sorted(item["partial"])
             limits.update("incomplete " + gap for gap in item["partial"])
         rows[n] = (dict(head=item["head"], **fields), jobs)

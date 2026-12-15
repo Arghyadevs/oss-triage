@@ -41,6 +41,27 @@ class ChangeTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertNotIn("#discussion", json.dumps(result))
 
+    def test_cancellation_replacing_a_failure_is_visible_without_job_links(self):
+        first = cli.queue_item(pull(7, job("lint", "FAILURE"), state="FAILURE"))
+        second = cli.queue_item(pull(7, job("lint", "CANCELLED"), state="FAILURE"))
+        code, data = self.compare(first, second)
+        self.assertEqual(code, 2)
+        self.assertEqual(data["changes"][0]["fields"], {"cancelled": {"before": 0, "after": 1}})
+        self.assertNotIn("/actions/runs/", json.dumps(data))
+        self.assertEqual(self.compare(first, dict(first, first_failure_url=None))[0], 0)
+        legacy = dict(first)
+        del legacy["cancelled"], legacy["first_failure_url"]
+        self.assertEqual(self.compare(legacy, first)[0], 0)
+        for invalid in (-1, 2, True, None):
+            with self.subTest(cancelled=invalid):
+                self.assertEqual(self.compare(first, dict(second, cancelled=invalid))[0], 1)
+
+    def test_repository_cannot_count_a_failed_check_as_cancelled_too(self):
+        scan = cli.demo_queue(4)
+        item = scan["items"][0]
+        both = dict(scan, items=[dict(item, cancelled=1), *scan["items"][1:]])
+        self.assertEqual(self.compare(scan, both)[0], 1)
+
     def test_demo_only_shows_the_two_changes(self):
         code, data = invoke("diff", "--demo")
         self.assertEqual(code, 2)

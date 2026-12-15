@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.0 — local candidate
+
+- Open the selected failed job from a PR summary or repository scan. The link follows the exact job even when another check has the same name. The CLI uses the existing check data.
+- See failures and cancellations separately. Saved reports can now reveal a cancellation replacing a failure even when the job name and failure total stay the same. CI verdicts and exit codes are unchanged.
+
 ## 0.9.0 — local candidate
 
 - Jump from a PR summary or repository scan to an unresolved review comment. The terminal shows one link per PR, and JSON maps thread IDs to available links. The query requests only the first comment URL in each thread, without fetching review text or adding calls.

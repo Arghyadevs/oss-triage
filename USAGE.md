@@ -31,6 +31,14 @@ The CLI returns its own JSON object. A PR summary includes `url`, `head`, `base`
 
 A null review decision can occur when reviews are optional. A pending review request does not prove anyone has started reviewing. An unresolved thread does not identify the cause of a block.
 
+### Failed and cancelled jobs
+
+In `brief` and `repo`, `counts.FAIL` still includes cancellations. Subtract `cancelled` to get the other failures, including timeouts. For example, with four unsuccessful jobs and three cancellations, the terminal shows `1 failed, 3 cancelled`. The CI verdict and exit code stay the same.
+
+`first_failure` gives the full job name. The terminal shortens long names and keeps the matrix suffix beside a link. `first_failure_url` comes from that exact CheckRun. It accepts GitHub Actions job links and legacy GitHub check links in the PR repository. A workflow overview, a classic status, a link with a query string or an absent job yields `null`. The CLI never substitutes another job's URL. If all failures are cancellations, the link can point to a cancelled job.
+
+### Review threads
+
 The summary reads up to 100 review threads, requesting each thread’s ID, resolution flag and first visible comment URL. Each page of checks must agree on the head, base, rollup, count and summarized review and merge signals. GitHub may change between requests. See the [GitHub PR field definitions](https://docs.github.com/en/graphql/reference/pulls) and [exit codes](README.md#use-it-in-a-script).
 
 `unresolved_thread_ids` lists the opaque GitHub IDs of unresolved threads in sorted order. An empty list means none were open. A partial list makes both the count and IDs null. If the set or its verified links change between pages of checks, the summary stops with `INCOMPLETE`. No review text is requested.
@@ -81,6 +89,8 @@ For example, the demo includes `{"url":"https://github.com/example/widgets/issue
 Exit 2 indicates an action or partial coverage. Exit 0 includes an empty queue. Exit 1 indicates invalid input, a failed read or inconsistent data. For example, `./oss-triage repo owner --json` returns `{"error":"INVALID_REPO","message":"Use OWNER/REPO."}` without a live call.
 
 ## Compare two reports
+
+For PR summaries and repository scans, `diff` compares cancellation counts when both inputs contain `cancelled`. It omits job links. Older reports still compare on their shared fields and can miss a failure changing to a cancellation.
 
 For empty check panels, `diff` compares `workflow_actions` as pairs of run ID and attempt number. Missing coverage, including older summaries without this evidence, limits the comparison. A disappearing link alone cannot confirm a successful run.
 
