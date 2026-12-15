@@ -9,7 +9,7 @@ Pass a GitHub pull request URL or a quoted `owner/repo#number` reference. The `b
 ./oss-triage-checks brief --demo
 ```
 
-The CLI returns its own JSON object. A PR summary includes `url`, `head`, `base`, `base_sha`, `target_sha`, `state`, `draft`, `mergeable`, `merge_state`, `review`, `review_requests`, `change_request_commits`, `unresolved_threads`, `ci`, `counts`, `skipped`, `neutral`, `rollup`, `first_failure`, `demo` and an ordered `actions` list. The first failure follows the sorted report, giving non-cancelled failures priority. Skip and neutral counts are subsets of `counts.UNKNOWN`. Avoid double-counting them.
+The CLI returns its own JSON object. A PR summary includes `url`, `head`, `base`, `base_sha`, `target_sha`, `state`, `draft`, `mergeable`, `merge_state`, `review`, `review_requests`, `change_request_commits`, `unresolved_threads`, `unresolved_thread_ids`, `ci`, `counts`, `skipped`, `neutral`, `rollup`, `first_failure`, `demo` and an ordered `actions` list. The first failure follows the sorted report, giving non-cancelled failures priority. Skip and neutral counts are subsets of `counts.UNKNOWN`. Avoid double-counting them.
 
 `base_sha` keeps the PR's `baseRefOid`. The current branch tip comes from `baseRef.target.oid` in `target_sha`. A missing base ref returns a null target. Use the live tip for a current branch comparison. Neither value alone establishes a merge base, commit count or conflict.
 
@@ -32,6 +32,8 @@ The CLI returns its own JSON object. A PR summary includes `url`, `head`, `base`
 A null review decision can occur when reviews are optional. A pending review request does not prove anyone has started reviewing. An unresolved thread does not identify the cause of a block.
 
 The summary reads up to 100 review threads, using only their IDs and resolution flags. Each page of checks must agree on the head, base, rollup, count and summarized review and merge signals. GitHub may change between requests. See the [GitHub PR field definitions](https://docs.github.com/en/graphql/reference/pulls) and [exit codes](README.md#use-it-in-a-script).
+
+`unresolved_thread_ids` lists the opaque GitHub IDs of unresolved threads in sorted order. An empty list means none were open. A partial list makes both the count and IDs null. If the set changes between pages of checks, the summary stops with `INCOMPLETE`. No review text is requested.
 
 ### When the reviewer saw a different commit
 
@@ -92,13 +94,17 @@ One argument can be `-` for standard input. With two saved files, even a machine
 
 | Inputs | What changes are reported |
 | --- | --- |
-| Two PR summaries | Head, base, branch tip, PR and draft state, CI verdict and counts, skipped and neutral totals, first failure, review decision, reviewed commits for change requests, request count, unresolved thread count and GitHub merge signals |
+| Two PR summaries | Head, base, branch tip, PR and draft state, CI verdict and counts, skipped and neutral totals, first failure, review decision, reviewed commits for change requests, request count, unresolved thread count and membership, and GitHub merge signals |
 | Two `repo` scans | Summary fields per PR plus closing issue references, failed CheckRun changes, partial fields and entries entering or leaving the scan |
 | Two `pr` reports | Head, CI and rollup, counts, requested checks, expected groups and individual job results or IDs |
 
 Both reports must use the same command mode and repository, and the same PR for individual reports. Demo data is separate from live data. PR numbers, job types and exact job names identify rows. Titles, PR ordering, provider URLs, annotations, suggested roles and derived group labels are outside the comparison. A summary can miss a job swap when the counts and first failure stay the same. Save CI-only reports when job identity matters.
 
 A changed job ID is a clue. Confirm reruns in GitHub Actions. In a repository scan only failed CheckRuns have individual IDs. A job missing from the failure list could be pending, cancelled or absent. In CI-only mode, duplicate names preserve the complete list of results. Human output shows up to eight changed job groups per PR and omits ID-only churn on a new head. JSON retains every tracked change.
+
+When the set of unresolved threads changes, the PR's diff entry includes `threads` with `added` and `removed` counts. For example, `unresolved threads +1 / -1` means one thread entered the set and one left. Check GitHub for context. A thread could have reopened or become hidden. The comparison omits IDs and cannot detect new replies within an unchanged thread.
+
+Older reports with a positive thread count and no IDs give limited coverage and exit 2. A zero count still identifies the empty set. If either set is unknown, the comparison omits `threads` and still shows any change in the reported count.
 
 **Reading the result**
 

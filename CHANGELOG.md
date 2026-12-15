@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.0 — local candidate
+
+- Detect when one review thread leaves the unresolved set and another enters, even on the same PR head with the same count. Summaries and repository scans save `unresolved_thread_ids`. The offline diff shows only the number added and removed.
+- Reject a paginated summary if unresolved thread IDs change between pages. Comparing an older report with a positive count and no IDs now warns about limited coverage and exits 2. No new GitHub queries or permissions are needed.
+
 ## 0.7.0 — local candidate
 
 - Check explicit change requests before investigating inconclusive CI in a PR summary. When the review is on a different commit, compare it with the current head. Workflow and thread warnings remain visible.

@@ -140,6 +140,7 @@ class BriefTests(unittest.TestCase):
             reviewThreads=threads(*([True] * 100), more=True))))
         self.assertEqual((code, report["actions"]), (2, ["VERIFY_THREADS"]))
         self.assertIsNone(report["unresolved_threads"])
+        self.assertIsNone(report["unresolved_thread_ids"])
         duplicate = threads(True, True)
         duplicate["nodes"][1]["id"] = "0"
         for meta in [dict(reviewThreads=threads(1)), dict(reviewThreads=duplicate),
@@ -161,6 +162,19 @@ class BriefTests(unittest.TestCase):
             code, r = self.brief(response(job(), total=2, after="x"),
                                  response(job(uid="next"), total=2, meta=changes))
             self.assertEqual((code, r["error"]), (1, "INCOMPLETE"))
+
+    def test_paginated_checks_reject_replaced_threads_but_allow_reordering(self):
+        first = threads(False, True, False)
+        page1 = response(job(), total=2, after="x", meta={"reviewThreads": first})
+        page2 = response(job(uid="next"), total=2, meta={"reviewThreads": threads(True, False, False)})
+        code, result = self.brief(page1, page2)
+        self.assertEqual(code, 1)
+        self.assertEqual(result["error"], "INCOMPLETE")
+        reordered = dict(first, nodes=first["nodes"][::-1])
+        code, result = self.brief(page1, response(job(uid="next"), total=2, meta={"reviewThreads": reordered}))
+        self.assertEqual(code, 2)
+        self.assertEqual(result["unresolved_thread_ids"], ["0", "2"])
+        self.assertEqual(len(self.calls), 2)
 
     def test_request_precedes_unknown_ci_without_hiding_threads(self):
         meta = dict(reviewDecision="CHANGES_REQUESTED", reviewThreads=threads(False, False),

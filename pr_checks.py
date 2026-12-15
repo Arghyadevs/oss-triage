@@ -9,7 +9,7 @@ import sys
 import unicodedata
 from collections import Counter, defaultdict
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 PROGRAM = "oss-triage-checks" if os.path.basename(sys.argv[0]) == "oss-triage-checks" else "oss-triage"
 MAX_PAGES = 10
 QUERY = """query PRChecks($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
@@ -179,8 +179,8 @@ def validate(condition):
         raise Problem("INCOMPLETE", "Check data changed or was incomplete. No verdict issued.")
 
 
-def unresolved_count(connection):
-    """Keep the read bounded. A partial thread list cannot prove zero unresolved."""
+def unresolved_ids(connection):
+    """Pin the unresolved set across pages, independent of GitHub's return order."""
     total, nodes = connection["totalCount"], connection["nodes"]
     more = connection["pageInfo"]["hasNextPage"]
     validate(type(total) is int and total >= 0 and type(more) is bool)
@@ -188,7 +188,7 @@ def unresolved_count(connection):
     validate(more == (len(nodes) < total))
     validate(all(printable(n["id"]) and type(n["isResolved"]) is bool for n in nodes))
     validate(len({n["id"] for n in nodes}) == len(nodes))
-    return None if more else sum(not n["isResolved"] for n in nodes)
+    return None if more else sorted(n["id"] for n in nodes if not n["isResolved"])
 
 
 def base_info(pr):
@@ -286,9 +286,11 @@ def pr_context(pr):
     validate(state in ("OPEN", "CLOSED", "MERGED") and type(draft) is bool)
     validate(merge in ("MERGEABLE", "CONFLICTING", "UNKNOWN"))
     validate(review in (None, "APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED"))
+    threads = unresolved_ids(pr["reviewThreads"])
     return dict(base_info(pr), state=state, draft=draft, mergeable=merge,
                 merge_state=merge_state, review=review, review_requests=requested,
-                unresolved_threads=unresolved_count(pr["reviewThreads"]),
+                unresolved_threads=None if threads is None else len(threads),
+                unresolved_thread_ids=threads,
                 change_request_commits=change_request_commits(pr),
                 workflow_actions=workflow_actions(pr))
 
@@ -490,7 +492,8 @@ def demo_snapshot(brief=False):
             node["conclusion"] = "SUCCESS"
         context = dict(base="main", base_sha="2" * 40, target_sha="2" * 40, state="OPEN", draft=False,
                        mergeable="CONFLICTING", merge_state="DIRTY", review="REVIEW_REQUIRED",
-                       review_requests=1, unresolved_threads=0, change_request_commits=[])
+                       review_requests=1, unresolved_threads=0, unresolved_thread_ids=[],
+                       change_request_commits=[])
     return ("https://github.com/example/widgets/pull/7", "1" * 40,
             "SUCCESS" if brief else "FAILURE", nodes), context
 
@@ -891,11 +894,20 @@ def summary_signals(item, limits):
     validate(item["first_failure"] is None or printable(item["first_failure"]))
     validate(natural(item["skipped"]) and natural(item["neutral"]) and
              item["skipped"] + item["neutral"] <= item["counts"]["UNKNOWN"])
-    if item["unresolved_threads"] is None:
-        limits.add("incomplete review threads")
-    else:
-        validate(natural(item["unresolved_threads"]))
     fields = {k: item[k] for k in SUMMARY_FIELDS if k != "target_sha" or k in item}
+    count = item["unresolved_threads"]
+    validate(count is None or (natural(count) and count <= 100))
+    # A zero count in a legacy report still identifies the empty set.
+    ids = item.get("unresolved_thread_ids", [] if count == 0 else None)
+    if count is None:
+        validate(ids is None)
+        limits.add("incomplete review threads")
+    elif ids is None and "unresolved_thread_ids" not in item:
+        limits.add("unresolved thread IDs unavailable")
+    else:
+        validate(isinstance(ids, list) and len(ids) == count and all(printable(uid) for uid in ids))
+        fields["unresolved_thread_ids"] = set(ids)
+        validate(len(fields["unresolved_thread_ids"]) == count)
     active = item["state"] == "OPEN" and item["review"] == "CHANGES_REQUESTED"
     commits = item.get("change_request_commits")
     if commits is None:
@@ -1009,6 +1021,11 @@ def report_diff(first, second):
         fields = {key: dict(before=a[key], after=b[key]) for key in a if key in b and a[key] != b[key]}
         jobs = changed_jobs(old_jobs, new_jobs)
         if fields or jobs:
+            # Compare identities locally, but only expose counts in a shared diff.
+            threads = fields.pop("unresolved_thread_ids", None)
+            if threads:
+                previous, current = threads["before"], threads["after"]
+                entry["threads"] = dict(added=len(current - previous), removed=len(previous - current))
             changes.append(dict(entry, status="changed", head=b["head"], fields=fields, jobs=jobs))
     return dict(mode=mode, repository=new_repo, number=None if mode == "repo" else next(iter(new)),
                 demo=second["demo"], changes=changes,
@@ -1071,6 +1088,9 @@ def describe_delta(item, mode):
     if "mergeable" in fields and fields.get("merge_state", {}).get("after") == "CLEAN":
         redundant.add("merge_state")
     parts = [format_change(k, v) for k, v in fields.items() if k not in redundant]
+    threads = item.get("threads")
+    if threads and threads["added"] and threads["removed"]:
+        parts.append(f"unresolved threads +{threads['added']} / -{threads['removed']}")
     if recovered and "counts" in fields:
         counts = fields["counts"]["after"]
         parts.append(f"{counts['PASS']}/{sum(counts.values())} passed")

@@ -47,6 +47,8 @@ Save a report once, then pipe in a later check. Run the two commands at differen
 
 Already have two reports? Run `./oss-triage diff morning.json afternoon.json`. The comparison stays offline. It also works with two summaries of the same PR, or two `pr --json` reports for job-level changes. Compare like with like.
 
+If the PR had one unresolved conversation this morning and still has one now, check for `unresolved threads +1 / -1`. It means a different conversation needs attention. Open the PR to read it, even if nobody pushed a commit.
+
 A PR that leaves a scan might have merged, closed or simply slipped past the limit. Check its link. Exit 2 means something changed or coverage was limited. A quiet comparison can still contain unchanged failures. [See the comparison rules](USAGE.md#compare-two-reports).
 
 ## Triage a repository

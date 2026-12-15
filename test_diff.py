@@ -7,7 +7,9 @@ import unittest
 from unittest.mock import patch
 
 import pr_checks as cli
-from test_checks import invoke
+from test_brief import threads
+from test_checks import invoke, job
+from test_queue import pull
 
 
 class ChangeTests(unittest.TestCase):
@@ -93,12 +95,74 @@ class ChangeTests(unittest.TestCase):
 
     def test_unknown_thread_count_never_turns_into_zero(self):
         _, a = invoke("--demo")
-        b = dict(a, unresolved_threads=None, actions=a["actions"] + ["VERIFY_THREADS"])
+        b = dict(a, unresolved_threads=None, unresolved_thread_ids=None, actions=a["actions"] + ["VERIFY_THREADS"])
         code, data = self.compare(a, b)
         self.assertEqual(code, 2)
         self.assertTrue(data["limited"])
         self.assertEqual(data["changes"][0]["fields"]["unresolved_threads"],
                          {"before": 0, "after": None})
+        self.assertNotIn("threads", data["changes"][0])
+
+    def test_thread_replacement_on_same_head_in_summary_and_repo(self):
+        def reports(flags):
+            item = cli.queue_item(pull(7, job(), reviewThreads=threads(*flags)))
+            return item, cli.group_queue("example/widgets", 1, [item], {}, False)
+
+        for a, b in zip(reports([True, False, False]), reports([False, True, False])):
+            with self.subTest(queue="items" in a):
+                code, data = self.compare(a, b)
+                self.assertEqual(code, 2)
+                self.assertFalse(data["limited"])
+                change, = data["changes"]
+                self.assertEqual(change["fields"], {})
+                self.assertEqual(change["threads"], {"added": 1, "removed": 1})
+                text = io.StringIO()
+                with patch("sys.stdout", text):
+                    cli.render(data)
+                self.assertIn("unresolved threads +1 / -1", text.getvalue())
+                self.assertNotIn("Check results changed", text.getvalue())
+
+    def test_thread_diff_counts_membership_without_echoing_identifiers(self):
+        _, base = invoke("--demo")
+        a = dict(base, unresolved_threads=2, unresolved_thread_ids=["SECRET", "retained"])
+        b = dict(base, unresolved_threads=3, unresolved_thread_ids=["new1", "new2", "retained"])
+        self.assertEqual(self.compare(a, dict(a, unresolved_thread_ids=["retained", "SECRET"]))[0], 0)
+        code, data = self.compare(a, b)
+        self.assertEqual(code, 2)
+        self.assertNotIn("SECRET", json.dumps(data))
+        self.assertEqual(data["changes"][0]["threads"], {"added": 2, "removed": 1})
+        self.assertEqual(data["changes"][0]["fields"]["unresolved_threads"], {"before": 2, "after": 3})
+
+    def test_legacy_counts_limit_comparisons_only_when_ids_are_needed(self):
+        _, base = invoke("--demo")
+        old = dict(base)
+        old.pop("unresolved_thread_ids", None)
+        self.assertEqual(self.compare(old, base)[0], 0)
+        old["unresolved_threads"] = 1
+        code, data = self.compare(old, dict(old, unresolved_thread_ids=["one"]))
+        self.assertEqual(code, 2)
+        self.assertEqual(data["changes"], [])
+        self.assertEqual(data["limits"]["before"], ["unresolved thread IDs unavailable"])
+        self.assertEqual(data["limits"]["after"], [])
+
+    def test_legacy_empty_set_can_be_compared_to_a_full_page(self):
+        _, old = invoke("--demo")
+        old.pop("unresolved_thread_ids")
+        full = dict(old, unresolved_threads=100, unresolved_thread_ids=[str(i) for i in range(100)])
+        for a, b, added, removed in [(old, full, 100, 0), (full, old, 0, 100)]:
+            code, data = self.compare(a, b)
+            self.assertEqual(code, 2)
+            self.assertFalse(data["limited"])
+            self.assertEqual(data["changes"][0]["threads"], {"added": added, "removed": removed})
+
+    def test_invalid_thread_lists_do_not_produce_a_verdict(self):
+        _, base = invoke("--demo")
+        for count, ids in [(1, []), (2, ["x", "x"]), (1, "x"), (1, [True]), (1, None),
+                           (None, []), (1, ["bad\nvalue"]), (101, [str(i) for i in range(101)])]:
+            with self.subTest(count=count, ids=ids):
+                code, data = self.compare(base, dict(base, unresolved_threads=count, unresolved_thread_ids=ids))
+                self.assertEqual(code, 1)
+                self.assertEqual(data["error"], "INVALID_REPORT")
 
     def test_switching_to_an_older_report_does_not_invent_a_deleted_branch(self):
         _, a = invoke("--demo")
