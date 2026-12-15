@@ -26,6 +26,21 @@ class ChangeTests(unittest.TestCase):
             Path(path).write_text(json.dumps(value), encoding="utf-8")
         return invoke("diff", *self.paths)
 
+    def test_thread_links_stay_out_of_saved_report_comparisons(self):
+        base = cli.demo_queue(4)
+        item = base["items"][0]
+        item.update(unresolved_threads=1, unresolved_thread_ids=["thread"],
+                    actions=item["actions"] + ["CHECK_THREADS"])
+        item.pop("unresolved_thread_urls", None)
+        linked = dict(item, unresolved_thread_urls={"thread": item["url"] + "#discussion_r42"})
+        newer = dict(base, items=[linked, *base["items"][1:]])
+        code, result = self.compare(base, newer)
+        self.assertEqual((code, result["changes"]), (0, []))
+        newer["items"][0]["head"] = "b" * 40
+        code, result = self.compare(base, newer)
+        self.assertEqual(code, 2)
+        self.assertNotIn("#discussion", json.dumps(result))
+
     def test_demo_only_shows_the_two_changes(self):
         code, data = invoke("diff", "--demo")
         self.assertEqual(code, 2)

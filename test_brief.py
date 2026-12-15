@@ -117,6 +117,61 @@ class BriefTests(unittest.TestCase):
             self.assertEqual(invoke("pr", REF)[0], 0)
         self.assertNotIn("reviewThreads", cli.QUERY)
 
+    def test_summary_links_only_to_open_threads_on_this_pr(self):
+        review = threads(True, False, False)
+        links = [URL + "#discussion_r" + str(n) for n in (11, 22, 33)]
+        for node, link in zip(review["nodes"], links):
+            node["comments"] = {"nodes": [{"url": link}]}
+        review["nodes"].reverse()
+        code, report = self.brief(response(job(), meta={"reviewThreads": review}))
+        self.assertEqual((code, report["ci"], report["actions"]), (2, "PASS", ["CHECK_THREADS"]))
+        self.assertEqual(report.get("unresolved_thread_urls"), {"1": links[1], "2": links[2]})
+        self.assertNotIn(links[0], json.dumps(report))
+        line = cli.brief_line(report)
+        self.assertIn("Check 2 unresolved threads", line)
+        self.assertIn(links[1], line)
+        self.assertNotIn(links[2], line)
+        self.assertEqual(len(self.calls), 1)
+        self.assertRegex(self.calls[0].args[0], r"comments\(first:\s*1\)\s*\{\s*nodes\s*\{\s*url\s*\}\s*\}")
+        self.assertNotIn("comments(", cli.QUERY)
+        self.assertNotIn("comments(", cli.PINS_QUERY)
+
+    def test_missing_or_untrusted_thread_link_keeps_review_signal(self):
+        for url in (None, "", "https://other.example/#discussion_r1",
+                    URL + "0#discussion_r12", URL + "#discussion_r0",
+                    URL + "#discussion_r1?secret=yes", URL + "#discussion_r1\n"):
+            with self.subTest(url=url):
+                review = threads(False)
+                review["nodes"][0]["comments"] = {"nodes": [] if url is None else [{"url": url}]}
+                code, report = self.brief(response(job(), meta={"reviewThreads": review}))
+                self.assertEqual((code, report["unresolved_threads"]), (2, 1))
+                self.assertEqual(report["unresolved_thread_urls"], {})
+                self.assertIn("Check 1 unresolved thread", cli.brief_line(report))
+                self.assertNotIn("#discussion", json.dumps(report))
+                self.assertNotIn("secret", cli.brief_line(report))
+
+    def test_moved_thread_link_between_check_pages_refuses_mixed_summary(self):
+        def linked(n):
+            review = threads(False)
+            review["nodes"][0]["comments"] = {"nodes": [{"url": URL + "#discussion_r" + str(n)}]}
+            return dict(reviewThreads=review)
+
+        first = response(job(), total=2, after="next", meta=linked(3))
+        code, result = self.brief(first, response(job(uid="other"), total=2, meta=linked(4)))
+        self.assertEqual((code, result.get("error")), (1, "INCOMPLETE"))
+
+    def test_reordering_threads_does_not_change_the_selected_link(self):
+        review = threads(False, False)
+        for node in review["nodes"]:
+            node["comments"] = {"nodes": [{"url": URL + "#discussion_r1" + node["id"]}]}
+        reverse = dict(review, nodes=review["nodes"][::-1])
+        first = response(job(), total=2, after="next", meta={"reviewThreads": reverse})
+        second = response(job(uid="other"), total=2, meta={"reviewThreads": review})
+        code, report = self.brief(first, second)
+        self.assertEqual(code, 2)
+        self.assertIn(URL + "#discussion_r10", cli.brief_line(report))
+        self.assertEqual(len(report["unresolved_thread_urls"]), 2)
+
     def test_unresolved_threads_are_independent_of_merge_block(self):
         for state in ("CLEAN", "BLOCKED"):
             with self.subTest(state=state):
@@ -141,6 +196,7 @@ class BriefTests(unittest.TestCase):
         self.assertEqual((code, report["actions"]), (2, ["VERIFY_THREADS"]))
         self.assertIsNone(report["unresolved_threads"])
         self.assertIsNone(report["unresolved_thread_ids"])
+        self.assertIsNone(report["unresolved_thread_urls"])
         duplicate = threads(True, True)
         duplicate["nodes"][1]["id"] = "0"
         for meta in [dict(reviewThreads=threads(1)), dict(reviewThreads=duplicate),

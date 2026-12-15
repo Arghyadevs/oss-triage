@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.0 — local candidate
+
+- Jump from a PR summary or repository scan to an unresolved review comment. The terminal shows one link per PR, and JSON maps thread IDs to available links. The query requests only the first comment URL in each thread, without fetching review text or adding calls.
+- Keep the unresolved count when a link is missing or points outside the PR. A link change between pages of checks stops the summary. Offline comparisons still omit thread IDs and links.
+
 ## 0.8.0 — local candidate
 
 - Detect when one review thread leaves the unresolved set and another enters, even on the same PR head with the same count. Summaries and repository scans save `unresolved_thread_ids`. The offline diff shows only the number added and removed.

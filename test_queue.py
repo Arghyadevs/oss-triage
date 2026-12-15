@@ -1,11 +1,13 @@
 """Repository-level read-only triage, tested without credentials or network."""
+import contextlib
+import io
 import json
 import subprocess
 import unittest
 from unittest.mock import patch
 
 import pr_checks as cli
-from test_brief import response
+from test_brief import response, threads
 from test_checks import invoke, job
 
 
@@ -28,6 +30,30 @@ def annotation(uid, message):
 
 
 class QueueTests(unittest.TestCase):
+    def test_queue_renders_the_available_thread_link_for_each_pr(self):
+        def item(number):
+            review = threads(False, False)
+            pr = pull(number, job(), reviewThreads=review)
+            review["nodes"][0]["comments"] = {"nodes": []}
+            review["nodes"][1]["comments"] = {"nodes": [{"url": pr["url"] + "#discussion_r99"}]}
+            return pr
+
+        data = queue(item(9), item(8))
+        with patch.object(cli, "graphql", side_effect=[data, data]) as api:
+            code, result = invoke("repo", "example/widgets")
+        self.assertEqual(code, 2)
+        self.assertEqual(api.call_count, 2)
+        self.assertIn("comments(first: 1)", api.call_args_list[0].args[0])
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            cli.render_queue(result)
+        for row in result["items"]:
+            link = row["url"] + "#discussion_r99"
+            self.assertEqual(row["unresolved_thread_urls"], {"1": link})
+            self.assertEqual(row["unresolved_threads"], 2)
+            self.assertEqual(row["next_actor"], "author")
+            self.assertEqual(output.getvalue().count(link), 1)
+
     def test_annotation_node_ids_use_a_json_array(self):
         # gh's plain string form field receives one literal string for a list of IDs.
         result = {"data": {"nodes": [annotation("a", "same"), annotation("b", "same")]}}
