@@ -9,7 +9,7 @@ Pass a GitHub pull request URL or a quoted `owner/repo#number` reference. The `b
 ./oss-triage-checks brief --demo
 ```
 
-The CLI returns its own JSON object. A PR summary includes `url`, `head`, `base`, `base_sha`, `target_sha`, `state`, `draft`, `mergeable`, `merge_state`, `review`, `review_requests`, `change_request_commits`, `unresolved_threads`, `unresolved_thread_ids`, `unresolved_thread_urls`, `ci`, `counts`, `skipped`, `neutral`, `rollup`, `first_failure`, `demo` and an ordered `actions` list. The first failure follows the sorted report, giving non-cancelled failures priority. Skip and neutral counts are subsets of `counts.UNKNOWN`. Avoid double-counting them.
+The CLI returns its own JSON object. A PR summary includes `url`, `head`, `base`, `base_sha`, `target_sha`, `state`, `draft`, `mergeable`, `merge_state`, `review`, `review_requests`, `change_request_commits`, `unresolved_threads`, `unresolved_thread_ids`, `unresolved_thread_urls`, `outdated_thread_ids`, `ci`, `counts`, `skipped`, `neutral`, `rollup`, `first_failure`, `demo` and an ordered `actions` list. The first failure follows the sorted report, giving non-cancelled failures priority. Skip and neutral counts are subsets of `counts.UNKNOWN`. Avoid double-counting them.
 
 `base_sha` keeps the PR's `baseRefOid`. The current branch tip comes from `baseRef.target.oid` in `target_sha`. A missing base ref returns a null target. Use the live tip for a current branch comparison. Neither value alone establishes a merge base, commit count or conflict.
 
@@ -44,6 +44,8 @@ The summary reads up to 100 review threads, requesting each thread’s ID, resol
 `unresolved_thread_ids` lists the opaque GitHub IDs of unresolved threads in sorted order. An empty list means none were open. A partial list makes both the count and IDs null. If the set or its verified links change between pages of checks, the summary stops with `INCOMPLETE`. No review text is requested.
 
 In both PR summaries and repository scans, `unresolved_thread_urls` maps unresolved thread IDs to comment links on the same PR. Only links ending in `#discussion_r` followed by a positive integer are included. A thread can have an ID but no visible link. An empty object means no links were available. A partial thread list makes the map null.
+
+In `brief` and `repo`, `outdated_thread_ids` is the sorted subset of open threads that GitHub marks as outdated. A partial thread list makes this field null. A change in outdated status across check pages stops the summary. Outdated threads still count as unresolved. The terminal prefers a link on a current line and labels a fallback link to an outdated one. Check the newer code before acting on that feedback. The saved-report diff compares thread membership only and ignores changes in outdated status.
 
 The terminal shows one available link in thread ID order. Use JSON to find all the links. Offline diffs compare thread membership and omit the URLs. An older report without links remains comparable.
 

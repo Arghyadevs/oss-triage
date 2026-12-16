@@ -9,7 +9,7 @@ import sys
 import unicodedata
 from collections import Counter, defaultdict
 
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 PROGRAM = "oss-triage-checks" if os.path.basename(sys.argv[0]) == "oss-triage-checks" else "oss-triage"
 MAX_PAGES = 10
 QUERY = """query PRChecks($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
@@ -47,7 +47,7 @@ BRIEF_FIELDS = BASE_FIELDS + """ state isDraft
       reviewThreads(first: 100) {
         totalCount
         pageInfo { hasNextPage }
-        nodes { id isResolved comments(first: 1) { nodes { url } } }
+        nodes { id isResolved isOutdated comments(first: 1) { nodes { url } } }
       }"""
 SUITE_FIELDS = """checkSuites(first: 10) {
     totalCount nodes {
@@ -186,17 +186,21 @@ def unresolved_reviews(connection, pr_url):
     validate(type(total) is int and total >= 0 and type(more) is bool)
     validate(isinstance(nodes, list) and len(nodes) <= 100 and len(nodes) <= total)
     validate(more == (len(nodes) < total))
-    validate(all(printable(n["id"]) and type(n["isResolved"]) is bool for n in nodes))
+    validate(all(printable(n["id"]) and type(n["isResolved"]) is bool
+                 and type(n["isOutdated"]) is bool for n in nodes))
     validate(len({n["id"] for n in nodes}) == len(nodes))
     if more:
-        return None, None
+        return None, None, None
     ids = []
+    outdated = []
     links = {}
     for thread in sorted(nodes, key=lambda n: n["id"]):
         if thread["isResolved"]:
             continue
         uid = thread["id"]
         ids.append(uid)
+        if thread["isOutdated"]:
+            outdated.append(uid)
         # The comment can disappear or be hidden. Keep the thread either way.
         comments = (thread.get("comments") or {}).get("nodes")
         if not isinstance(comments, list) or len(comments) != 1 or not isinstance(comments[0], dict):
@@ -204,7 +208,7 @@ def unresolved_reviews(connection, pr_url):
         url = comments[0].get("url")
         if isinstance(url, str) and re.fullmatch(re.escape(pr_url) + r"#discussion_r[1-9][0-9]*", url):
             links[uid] = url
-    return ids, links
+    return ids, links, outdated
 
 
 def base_info(pr):
@@ -302,11 +306,12 @@ def pr_context(pr):
     validate(state in ("OPEN", "CLOSED", "MERGED") and type(draft) is bool)
     validate(merge in ("MERGEABLE", "CONFLICTING", "UNKNOWN"))
     validate(review in (None, "APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED"))
-    threads, links = unresolved_reviews(pr["reviewThreads"], pr["url"])
+    threads, links, outdated = unresolved_reviews(pr["reviewThreads"], pr["url"])
     return dict(base_info(pr), state=state, draft=draft, mergeable=merge,
                 merge_state=merge_state, review=review, review_requests=requested,
                 unresolved_threads=None if threads is None else len(threads),
                 unresolved_thread_ids=threads, unresolved_thread_urls=links,
+                outdated_thread_ids=outdated,
                 change_request_commits=change_request_commits(pr),
                 workflow_actions=workflow_actions(pr))
 
@@ -420,10 +425,16 @@ def change_request_label(item):
 def thread_label(data):
     count = data["unresolved_threads"]
     label = f"Check {count} unresolved thread" + ("" if count == 1 else "s")
-    links = data.get("unresolved_thread_urls")
-    if not links:
-        return label
-    return label + " · " + next(iter(links.values()))
+    outdated = set(data.get("outdated_thread_ids") or [])
+    if outdated:
+        label += f" ({len(outdated)} outdated)"
+    links = data.get("unresolved_thread_urls") or {}
+    for uid, url in links.items():
+        if uid not in outdated:
+            return label + " · " + url
+    if links:
+        return label + " · Outdated link · " + next(iter(links.values()))
+    return label
 
 
 def short(value):
@@ -553,7 +564,7 @@ def demo_snapshot(brief=False):
         context = dict(base="main", base_sha="2" * 40, target_sha="2" * 40, state="OPEN", draft=False,
                        mergeable="CONFLICTING", merge_state="DIRTY", review="REVIEW_REQUIRED",
                        review_requests=1, unresolved_threads=0, unresolved_thread_ids=[],
-                       unresolved_thread_urls={}, change_request_commits=[])
+                       unresolved_thread_urls={}, outdated_thread_ids=[], change_request_commits=[])
     return ("https://github.com/example/widgets/pull/7", "1" * 40,
             "SUCCESS" if brief else "FAILURE", nodes), context
 
@@ -866,7 +877,7 @@ def render_queue(data):
             print("  " + job_label(item))
         if "ADDRESS_CHANGES" in item["actions"]:
             print("  " + change_request_label(item))
-        if item.get("unresolved_thread_urls"):
+        if item["unresolved_threads"]:
             print("  " + thread_label(item))
         if item.get("workflow_actions"):
             print("  " + workflow_label(item))

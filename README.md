@@ -87,7 +87,7 @@ If a job has no visible GitHub link, the summary keeps its name. When all the un
 
 ### Find the comment that needs attention
 
-When you see `Check 1 unresolved thread`, follow the link beside it. For a PR with several open threads, the terminal shows one available link. Add `--json` and look at `unresolved_thread_urls` for the rest. If GitHub hides a comment, the thread still counts. Open the PR's **Files changed** tab to check it.
+When you see `Check 1 unresolved thread`, follow the link beside it. For a PR with several open threads, the terminal prefers a comment on a current line. An `Outdated link` points to a line that changed. Check whether the change addressed the feedback before editing. Add `--json` and look at `unresolved_thread_urls` for the rest. If GitHub hides a comment, the thread still counts. Open the PR's **Files changed** tab to check it.
 
 ### No checks showing up?
 

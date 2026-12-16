@@ -24,7 +24,7 @@ def response(*nodes, meta=None, **kwargs):
 
 def threads(*resolved, more=False):
     return dict(totalCount=len(resolved) + int(more), pageInfo={"hasNextPage": more},
-                nodes=[dict(id=str(i), isResolved=flag) for i, flag in enumerate(resolved)])
+                nodes=[dict(id=str(i), isResolved=flag, isOutdated=False) for i, flag in enumerate(resolved)])
 
 
 def reviews(*commits):
@@ -174,6 +174,39 @@ class BriefTests(unittest.TestCase):
             self.assertEqual(invoke("pr", REF)[0], 0)
         self.assertNotIn("reviewThreads", cli.QUERY)
 
+    def test_current_thread_precedes_an_outdated_link_without_hiding_it(self):
+        review = threads(False, False, True)
+        links = [URL + "#discussion_r" + str(i) for i in (1, 2, 3)]
+        for i, node in enumerate(review["nodes"]):
+            node.update(isOutdated=i != 1, comments={"nodes": [{"url": links[i]}]})
+        code, report = self.brief(response(job(), meta={"reviewThreads": review}))
+        self.assertEqual((code, report["unresolved_threads"]), (2, 2))
+        self.assertIn(links[1], cli.brief_line(report))
+        self.assertNotIn(links[0], cli.brief_line(report))
+        self.assertEqual(report["outdated_thread_ids"], ["0"])
+        self.assertEqual(report["unresolved_thread_urls"]["0"], links[0])
+        self.assertIn("1 outdated", cli.brief_line(report))
+        self.assertIn("isOutdated", self.calls[0].args[0])
+
+    def test_outdated_thread_still_needs_review_even_without_a_link(self):
+        review = threads(False)
+        review["nodes"][0]["isOutdated"] = True
+        code, report = self.brief(response(job(), meta={"reviewThreads": review}))
+        self.assertEqual((code, report["actions"]), (2, ["CHECK_THREADS"]))
+        self.assertIn("1 outdated", cli.brief_line(report))
+
+    def test_outdated_status_is_pinned_across_pages(self):
+        review = threads(False)
+        first = response(job(), total=2, after="more", meta={"reviewThreads": review})
+        changed = threads(False)
+        changed["nodes"][0]["isOutdated"] = True
+        second = response(job(uid="two"), total=2, meta={"reviewThreads": changed})
+        code, result = self.brief(first, second)
+        self.assertEqual(code, 1)
+        self.assertEqual(result["error"], "INCOMPLETE")
+        review["nodes"][0]["isOutdated"] = 1
+        self.assertEqual(self.brief(response(job(), meta={"reviewThreads": review}))[0], 1)
+
     def test_summary_links_only_to_open_threads_on_this_pr(self):
         review = threads(True, False, False)
         links = [URL + "#discussion_r" + str(n) for n in (11, 22, 33)]
@@ -254,6 +287,7 @@ class BriefTests(unittest.TestCase):
         self.assertIsNone(report["unresolved_threads"])
         self.assertIsNone(report["unresolved_thread_ids"])
         self.assertIsNone(report["unresolved_thread_urls"])
+        self.assertIsNone(report["outdated_thread_ids"])
         duplicate = threads(True, True)
         duplicate["nodes"][1]["id"] = "0"
         for meta in [dict(reviewThreads=threads(1)), dict(reviewThreads=duplicate),

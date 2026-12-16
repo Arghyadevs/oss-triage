@@ -68,6 +68,23 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(row["next_actor"], "author")
             self.assertEqual(output.getvalue().count(link), 1)
 
+    def test_queue_marks_an_outdated_fallback_link(self):
+        review = threads(False, False)
+        pr = pull(9, job(), reviewThreads=review)
+        link = pr["url"] + "#discussion_r98"
+        review["nodes"][0].update(isOutdated=True, comments={"nodes": [{"url": link}]})
+        data = queue(pr)
+        with patch.object(cli, "graphql", side_effect=[data, data]):
+            code, result = invoke("repo", "example/widgets")
+        self.assertEqual(code, 2)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli.render_queue(result)
+        self.assertIn("2 unresolved threads (1 outdated)", out.getvalue())
+        self.assertIn("Outdated link · " + link, out.getvalue())
+        self.assertIn("isOutdated", cli.QUEUE_QUERY)
+        self.assertNotIn("isOutdated", cli.QUERY)
+
     def test_annotation_node_ids_use_a_json_array(self):
         # gh's plain string form field receives one literal string for a list of IDs.
         result = {"data": {"nodes": [annotation("a", "same"), annotation("b", "same")]}}
@@ -152,7 +169,7 @@ class QueueTests(unittest.TestCase):
         p["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"].update(
             totalCount=101, pageInfo={"hasNextPage": True})
         p["reviewThreads"].update(totalCount=101, pageInfo={"hasNextPage": True},
-                                  nodes=[dict(id=str(i), isResolved=True) for i in range(100)])
+                                  nodes=[dict(id=str(i), isResolved=True, isOutdated=False) for i in range(100)])
         p["closingIssuesReferences"].update(totalCount=11, nodes=[
             dict(url=f"https://github.com/example/widgets/issues/{i}") for i in range(1, 11)])
         with patch.object(cli, "graphql", return_value=queue(p)):

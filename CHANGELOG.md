@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.0 — local candidate
+
+- Prefer a review comment on a current line in PR summaries and repository scans. Count outdated conversations separately within the unresolved total and flag links to older lines. CI-only output and exit codes stay the same.
+
 ## 0.10.0 — local candidate
 
 - Open the selected failed job from a PR summary or repository scan. The link follows the exact job even when another check has the same name. The CLI uses the existing check data.
