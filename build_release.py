@@ -17,6 +17,7 @@ FILES = (
     ".github/pull_request_template.md",
     ".github/workflows/tests.yml",
     ".gitignore",
+    "CASES.md",
     "CHANGELOG.md",
     "CONTRIBUTING.md",
     "LICENSE",
@@ -24,6 +25,7 @@ FILES = (
     "README.md",
     "USAGE.md",
     "build_release.py",
+    "install.py",
     "integrations/oss-triage-checks/SKILL.md",
     "oss-triage",
     "oss-triage-checks",
@@ -31,9 +33,11 @@ FILES = (
     "test_brief.py",
     "test_checks.py",
     "test_diff.py",
+    "test_install.py",
     "test_queue.py",
     "test_release.py",
     "test_workflows.py",
+    "triage-queue.png",
 )
 
 

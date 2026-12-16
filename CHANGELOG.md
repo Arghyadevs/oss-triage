@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.0
+
+- Install a standalone `oss-triage` command on macOS or Linux with `python3 -IB install.py`. The installer uses only local files and refuses to replace an existing command. The legacy Make target keeps its original name and destination.
+- See the demo queue, compare checks with next steps and follow three public code reviews. CLI verdicts, exit codes and live queries are unchanged.
+
 ## 0.12.0 — local candidate
 
 - See when an open review thread becomes outdated or current between two saved PR summaries or repository scans. The offline diff counts changes in both directions, even when the total stays the same. Older reports with open threads and no status data flag limited coverage.
