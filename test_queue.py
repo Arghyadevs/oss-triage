@@ -30,6 +30,20 @@ def annotation(uid, message):
 
 
 class QueueTests(unittest.TestCase):
+    def test_limited_demo_reports_how_many_prs_were_omitted(self):
+        for limit, warning in (
+            (1, "Limited scan. 3 PRs outside this scan. Groups cover only the PRs shown."),
+            (3, "Limited scan. 1 PR outside this scan. Groups cover only the PRs shown."),
+            (4, None),
+        ):
+            with self.subTest(limit=limit):
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    cli.render_queue(cli.demo_queue(limit))
+                warnings = [line for line in output.getvalue().splitlines()
+                            if line.startswith("Limited scan.")]
+                self.assertEqual(warnings, [warning] if warning else [])
+
     def test_queue_shows_the_failed_job_and_separates_cancellations(self):
         pr = pull(9, job("build", "CANCELLED", "a"), job("unit", "TIMED_OUT", "b"),
                   state="FAILURE")
