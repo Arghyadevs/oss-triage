@@ -1,22 +1,22 @@
 # oss-triage
 
-**Your PR has green checks. What still needs attention?**
+**All 28 checks passed. Why can’t this PR merge?**
 
-Check a pull request, compare what changed since yesterday or find the same CI failure across a repository. Read-only, with Python 3.9+ and your existing GitHub CLI login. No Python packages to install.
+[Try the browser demo](https://larryhu0217.github.io/LarryHu0217/oss-triage/) · [Run the CLI offline](#try-it-offline) · [Share a result](https://github.com/LarryHu0217/oss-triage/issues/1)
 
-```sh
-./oss-triage 'python/cpython#163314'
-```
+Open **example/factories #81** in the demo queue. The checks are green, but the branch conflicts with `main`. Under **Next steps**, you’ll see **Resolve merge conflicts**. Rerunning CI won’t fix that.
 
-```text
-python/cpython#163314 @e5f3517 | CI 59/59 passed | Check 1 unresolved thread · Merge blocked on GitHub
-```
+| What you want to do | Where to start |
+| --- | --- |
+| Check a public PR or issue without signing in | [Browser inspector](https://larryhu0217.github.io/LarryHu0217/oss-triage/) · up to five links |
+| See which review threads changed since yesterday | [Compare two saved reports](#what-changed-since-the-last-check) |
+| Find a CI failure shared by several PRs | [Scan a repository](#triage-a-repository) |
 
-On December 13, 2026, [that commit](https://github.com/python/cpython/pull/163314) had approval and 59 successful checks. GitHub still reported a block. The open thread was worth reading. The data did not identify the cause of the block.
+Both tools are read-only. The browser starts with fictional examples. For live CLI checks, use your existing GitHub CLI login.
 
 ## Try it offline
 
-From the project folder, run this example without a GitHub account.
+[Download the source ZIP](https://github.com/LarryHu0217/oss-triage/archive/refs/heads/main.zip), unzip it and open a terminal in the extracted folder. You only need Python 3.9 or newer. The demo works without a GitHub account or extra packages.
 
 ```sh
 python3 -IB pr_checks.py --demo
@@ -27,6 +27,16 @@ python3 -IB pr_checks.py --demo
 ```
 
 The demo exits **2** on purpose. Resolve the conflict first. Someone has already requested a review.
+
+## A real PR with green checks
+
+On December 13, 2026, [CPython #163314](https://github.com/python/cpython/pull/163314) had approval and 59 passing checks. GitHub still reported a block.
+
+```text
+python/cpython#163314 @e5f3517 | CI 59/59 passed | Check 1 unresolved thread · Merge blocked on GitHub
+```
+
+The open thread was worth reading. The available data couldn’t establish what blocked the merge. To see the current state, run `./oss-triage 'python/cpython#163314'`.
 
 ## What changed since the last check?
 
