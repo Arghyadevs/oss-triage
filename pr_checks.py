@@ -9,7 +9,7 @@ import sys
 import unicodedata
 from collections import Counter, defaultdict
 
-VERSION = "0.11.0"
+VERSION = "0.12.0"
 PROGRAM = "oss-triage-checks" if os.path.basename(sys.argv[0]) == "oss-triage-checks" else "oss-triage"
 MAX_PAGES = 10
 QUERY = """query PRChecks($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
@@ -987,6 +987,18 @@ def summary_signals(item, limits):
         validate(isinstance(ids, list) and len(ids) == count and all(printable(uid) for uid in ids))
         fields["unresolved_thread_ids"] = set(ids)
         validate(len(fields["unresolved_thread_ids"]) == count)
+    if "outdated_thread_ids" in item:
+        outdated = item["outdated_thread_ids"]
+        if count is None:
+            validate(outdated is None)
+        else:
+            validate(ids is not None and isinstance(outdated, list) and len(outdated) <= count and
+                     all(printable(uid) for uid in outdated))
+            subset = set(outdated)
+            validate(len(subset) == len(outdated) and subset <= fields["unresolved_thread_ids"])
+            fields["outdated_thread_ids"] = subset
+    elif count and ids is not None:
+        limits.add("outdated thread status unavailable")
     active = item["state"] == "OPEN" and item["review"] == "CHANGES_REQUESTED"
     commits = item.get("change_request_commits")
     if commits is None:
@@ -1105,6 +1117,14 @@ def report_diff(first, second):
             if threads:
                 previous, current = threads["before"], threads["after"]
                 entry["threads"] = dict(added=len(current - previous), removed=len(previous - current))
+            outdated = fields.pop("outdated_thread_ids", None)
+            if outdated:
+                # A newly visible or resolved thread has no comparable prior or later line.
+                retained = a["unresolved_thread_ids"] & b["unresolved_thread_ids"]
+                was = outdated["before"] & retained
+                now = outdated["after"] & retained
+                if was != now:
+                    entry["thread_status"] = dict(became_outdated=len(now - was), became_current=len(was - now))
             changes.append(dict(entry, status="changed", head=b["head"], fields=fields, jobs=jobs))
     return dict(mode=mode, repository=new_repo, number=None if mode == "repo" else next(iter(new)),
                 demo=second["demo"], changes=changes,
@@ -1170,6 +1190,12 @@ def describe_delta(item, mode):
     threads = item.get("threads")
     if threads and threads["added"] and threads["removed"]:
         parts.append(f"unresolved threads +{threads['added']} / -{threads['removed']}")
+    if "thread_status" in item:
+        for status in ("outdated", "current"):
+            count = item["thread_status"]["became_" + status]
+            if count:
+                noun = "thread" if count == 1 else "threads"
+                parts.append(f"{count} open {noun} became {status}")
     if recovered and "counts" in fields:
         counts = fields["counts"]["after"]
         parts.append(f"{counts['PASS']}/{sum(counts.values())} passed")

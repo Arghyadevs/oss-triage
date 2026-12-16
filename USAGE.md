@@ -45,7 +45,7 @@ The summary reads up to 100 review threads, requesting each thread’s ID, resol
 
 In both PR summaries and repository scans, `unresolved_thread_urls` maps unresolved thread IDs to comment links on the same PR. Only links ending in `#discussion_r` followed by a positive integer are included. A thread can have an ID but no visible link. An empty object means no links were available. A partial thread list makes the map null.
 
-In `brief` and `repo`, `outdated_thread_ids` is the sorted subset of open threads that GitHub marks as outdated. A partial thread list makes this field null. A change in outdated status across check pages stops the summary. Outdated threads still count as unresolved. The terminal prefers a link on a current line and labels a fallback link to an outdated one. Check the newer code before acting on that feedback. The saved-report diff compares thread membership only and ignores changes in outdated status.
+In `brief` and `repo`, `outdated_thread_ids` is the sorted subset of open threads that GitHub marks as outdated. A partial thread list makes this field null. A change in outdated status across check pages stops the summary. Outdated threads still count as unresolved. The terminal prefers a link on a current line and labels a fallback link to an outdated one. Check the newer code before acting on that feedback. The saved-report diff tracks changes in this status for threads that remain open.
 
 The terminal shows one available link in thread ID order. Use JSON to find all the links. Offline diffs compare thread membership and omit the URLs. An older report without links remains comparable.
 
@@ -110,7 +110,7 @@ One argument can be `-` for standard input. With two saved files, even a machine
 
 | Inputs | What changes are reported |
 | --- | --- |
-| Two PR summaries | Head, base, branch tip, PR and draft state, CI verdict and counts, skipped and neutral totals, first failure, review decision, reviewed commits for change requests, request count, unresolved thread count and membership, and GitHub merge signals |
+| Two PR summaries | Head, base, branch tip, PR and draft state, CI verdict and counts, skipped and neutral totals, first failure, review decision, reviewed commits for change requests, request count, unresolved thread count, membership and outdated status, and GitHub merge signals |
 | Two `repo` scans | Summary fields per PR plus closing issue references, failed CheckRun changes, partial fields and entries entering or leaving the scan |
 | Two `pr` reports | Head, CI and rollup, counts, requested checks, expected groups and individual job results or IDs |
 
@@ -119,6 +119,10 @@ Both reports must use the same command mode and repository, and the same PR for 
 A changed job ID is a clue. Confirm reruns in GitHub Actions. In a repository scan only failed CheckRuns have individual IDs. A job missing from the failure list could be pending, cancelled or absent. In CI-only mode, duplicate names preserve the complete list of results. Human output shows up to eight changed job groups per PR and omits ID-only churn on a new head. JSON retains every tracked change.
 
 When the set of unresolved threads changes, the PR's diff entry includes `threads` with `added` and `removed` counts. For example, `unresolved threads +1 / -1` means one thread entered the set and one left. Check GitHub for context. A thread could have reopened or become hidden. The comparison omits IDs and cannot detect new replies within an unchanged thread.
+
+For threads open in both reports, `thread_status` appears when at least one thread changes between current and outdated. Its `became_outdated` and `became_current` counts can both be positive, even when the total number of outdated threads stays the same. Newly added and removed threads only count toward membership changes. Neither transition establishes that the reviewer accepted a fix.
+
+Reports from before 0.11 with known open thread IDs but no `outdated_thread_ids` give limited coverage and exit 2. The comparison skips status changes for that PR and still compares membership. When present, the outdated IDs must be unique and belong to the open set. A partial thread list requires a null status list.
 
 Older reports with a positive thread count and no IDs give limited coverage and exit 2. A zero count still identifies the empty set. If either set is unknown, the comparison omits `threads` and still shows any change in the reported count.
 

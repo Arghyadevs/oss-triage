@@ -49,6 +49,8 @@ Already have two reports? Run `./oss-triage diff morning.json afternoon.json`. T
 
 If the PR had one unresolved conversation this morning and still has one now, check for `unresolved threads +1 / -1`. It means a different conversation needs attention. Open the review link in the latest summary to read it, even if nobody pushed a commit.
 
+If you see `1 open thread became outdated`, the same conversation is still open. Compare the comment with the latest code before editing. GitHub can also mark an older thread current again. The diff counts both directions separately.
+
 A PR that leaves a scan might have merged, closed or simply slipped past the limit. Check its link. Exit 2 means something changed or coverage was limited. A quiet comparison can still contain unchanged failures. [See the comparison rules](USAGE.md#compare-two-reports).
 
 ## Triage a repository

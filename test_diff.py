@@ -131,13 +131,82 @@ class ChangeTests(unittest.TestCase):
 
     def test_unknown_thread_count_never_turns_into_zero(self):
         _, a = invoke("--demo")
-        b = dict(a, unresolved_threads=None, unresolved_thread_ids=None, actions=a["actions"] + ["VERIFY_THREADS"])
+        b = dict(a, unresolved_threads=None, unresolved_thread_ids=None,
+                 outdated_thread_ids=None, actions=a["actions"] + ["VERIFY_THREADS"])
         code, data = self.compare(a, b)
         self.assertEqual(code, 2)
         self.assertTrue(data["limited"])
         self.assertEqual(data["changes"][0]["fields"]["unresolved_threads"],
                          {"before": 0, "after": None})
         self.assertNotIn("threads", data["changes"][0])
+
+    def test_outdated_change_with_same_head_and_same_open_thread(self):
+        item = cli.queue_item(pull(7, job(), reviewThreads=threads(False)))
+        item["unresolved_thread_ids"] = ["PRIVATE"]
+        item["unresolved_thread_urls"] = {"PRIVATE": item["url"] + "#discussion_r42"}
+        later = dict(item, outdated_thread_ids=["PRIVATE"])
+
+        def queue(row):
+            return cli.group_queue("example/widgets", 1, [row], {}, False)
+
+        for a, b in [(item, later), (queue(item), queue(later))]:
+            with self.subTest(queue="items" in a):
+                code, data = self.compare(a, b)
+                self.assertEqual((code, data["limited"], data["unchanged"]), (2, False, 0))
+                change, = data["changes"]
+                self.assertEqual(change["thread_status"], {"became_outdated": 1, "became_current": 0})
+                self.assertNotIn("threads", change)
+                self.assertEqual(change["fields"], {})
+                text = io.StringIO()
+                with patch("sys.stdout", text):
+                    cli.render(data)
+                self.assertIn("1 open thread became outdated", text.getvalue())
+                for private in ("PRIVATE", "#discussion_r42"):
+                    self.assertNotIn(private, json.dumps(data) + text.getvalue())
+                reverse = self.compare(b, a)[1]["changes"][0]
+                self.assertEqual(reverse["thread_status"], {"became_outdated": 0, "became_current": 1})
+                self.assertIn("1 open thread became current", cli.describe_delta(reverse, data["mode"])[0])
+
+    def test_only_retained_threads_can_change_status(self):
+        before = cli.queue_item(pull(7, job(), reviewThreads=threads(False, False, False)))
+        before["outdated_thread_ids"] = ["0", "1"]
+        reordered = dict(before, outdated_thread_ids=["1", "0"])
+        self.assertEqual(self.compare(before, reordered)[0], 0)
+        after = dict(before, unresolved_thread_ids=["1", "2", "3"], outdated_thread_ids=["2", "3"])
+        change, = self.compare(before, after)[1]["changes"]
+        self.assertEqual(change["threads"], {"added": 1, "removed": 1})
+        self.assertEqual(change["thread_status"], {"became_outdated": 1, "became_current": 1})
+        after["outdated_thread_ids"] = ["1", "3"]
+        self.assertNotIn("thread_status", self.compare(before, after)[1]["changes"][0])
+
+    def test_missing_outdated_status_never_implies_current(self):
+        before = cli.queue_item(pull(7, job(), reviewThreads=threads(False)))
+        del before["outdated_thread_ids"]
+        after = dict(before, outdated_thread_ids=["0"])
+        for a, b, side in [(before, after, "before"), (after, before, "after")]:
+            code, data = self.compare(a, b)
+            self.assertEqual((code, data["changes"]), (2, []))
+            self.assertEqual(data["limits"][side], ["outdated thread status unavailable"])
+        empty = cli.queue_item(pull(7, job()))
+        legacy = dict(empty)
+        del legacy["outdated_thread_ids"]
+        self.assertEqual(self.compare(legacy, empty)[0], 0)
+
+    def test_outdated_status_needs_a_known_set_of_open_threads(self):
+        item = cli.queue_item(pull(7, job(), reviewThreads=threads(False)))
+        incomplete = dict(item)
+        del incomplete["unresolved_thread_ids"]
+        later = dict(item, outdated_thread_ids=["0"])
+        code, data = self.compare(incomplete, later)
+        self.assertEqual(code, 1)
+        self.assertEqual(data["error"], "INVALID_REPORT")
+
+    def test_invalid_outdated_subset_is_rejected(self):
+        before = cli.queue_item(pull(7, job(), reviewThreads=threads(False, False)))
+        for invalid in (["missing"], ["0", "0"], [1], [[]], "0", None):
+            with self.subTest(invalid=invalid):
+                code, data = self.compare(before, dict(before, outdated_thread_ids=invalid))
+                self.assertEqual((code, data["error"]), (1, "INVALID_REPORT"))
 
     def test_thread_replacement_on_same_head_in_summary_and_repo(self):
         def reports(flags):
@@ -173,9 +242,10 @@ class ChangeTests(unittest.TestCase):
         _, base = invoke("--demo")
         old = dict(base)
         old.pop("unresolved_thread_ids", None)
+        old.pop("outdated_thread_ids", None)
         self.assertEqual(self.compare(old, base)[0], 0)
         old["unresolved_threads"] = 1
-        code, data = self.compare(old, dict(old, unresolved_thread_ids=["one"]))
+        code, data = self.compare(old, dict(old, unresolved_thread_ids=["one"], outdated_thread_ids=[]))
         self.assertEqual(code, 2)
         self.assertEqual(data["changes"], [])
         self.assertEqual(data["limits"]["before"], ["unresolved thread IDs unavailable"])

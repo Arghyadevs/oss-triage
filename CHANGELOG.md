@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.0 — local candidate
+
+- See when an open review thread becomes outdated or current between two saved PR summaries or repository scans. The offline diff counts changes in both directions, even when the total stays the same. Older reports with open threads and no status data flag limited coverage.
+
 ## 0.11.0 — local candidate
 
 - Prefer a review comment on a current line in PR summaries and repository scans. Count outdated conversations separately within the unresolved total and flag links to older lines. CI-only output and exit codes stay the same.
