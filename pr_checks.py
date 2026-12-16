@@ -856,7 +856,10 @@ def render_queue(data):
     counts = " · ".join(f"{data['counts'][k]} {k.lower()}" for k in ORDER)
     print(f"{prefix}{data['repository']} | {data['scanned']}/{data['total']} open | {counts}")
     if data["truncated"]:
-        print("Limited scan. Groups cover only the PRs shown.")
+        omitted = data["total"] - data["scanned"]
+        pull_requests = "PR" if omitted == 1 else "PRs"
+        print(f"Limited scan. {omitted} {pull_requests} outside this scan. "
+              "Groups cover only the PRs shown.")
     if data["annotations_partial"]:
         print("Failure annotations incomplete. Check the individual jobs.")
     for group in data["shared_failures"]:
