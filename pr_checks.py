@@ -1352,11 +1352,16 @@ def render(data, show_all=False):
               f"{group['distinct']} distinct, {group['expected']} expected")
     for name in data["missing"]:
         print(f"  MISSING         {name}")
+    hid_passing_checks = False
     for job in data["jobs"]:
         if show_all or job["required"] or job["decision"] != "PASS":
             print(f"  {job['result']:<15} {job['name']}")
             if job["url"] and job["decision"] != "PASS":
                 print("  " + job["url"])
+        else:
+            hid_passing_checks = True
+    if hid_passing_checks:
+        print("  Use --all to show every passing check.")
 
 
 def main(argv=None):

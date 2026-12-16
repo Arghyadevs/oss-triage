@@ -1,7 +1,8 @@
 """Offline checks for the public entry points and the packaged command contract."""
 
 import json
-from io import BytesIO
+from contextlib import redirect_stdout
+from io import BytesIO, StringIO
 import os
 from pathlib import Path
 import subprocess
@@ -54,6 +55,28 @@ class ReleaseTests(unittest.TestCase):
         result = self.run_offline("--demo", expected=2).strip()
         self.assertEqual(len(result.splitlines()), 1)
         self.assertIn(result, (ROOT / "README.md").read_text(encoding="utf-8"))
+
+    def test_ci_demo_suggests_all_only_when_passing_checks_are_hidden(self):
+        passing_check = "test (3.9, 1.10, 2)"
+        default = self.run_offline("pr", "--demo", expected=2)
+        self.assertEqual(default.count("--all"), 1)
+        self.assertNotIn(passing_check, default)
+
+        for flags in (("--all",), ("--require", passing_check)):
+            with self.subTest(flags=flags):
+                output = self.run_offline("pr", "--demo", *flags, expected=2)
+                self.assertIn(passing_check, output)
+                self.assertNotIn("--all", output)
+
+    def test_ci_report_with_no_passing_checks_does_not_suggest_all(self):
+        url, head, _, _ = cli.demo_snapshot()[0]
+        source = (url, head, "FAILURE", [job("lint", "FAILURE")])
+        output = StringIO()
+        with patch.object(cli, "demo_snapshot", return_value=(source, None)), redirect_stdout(output):
+            self.assertEqual(cli.main(["pr", "--demo"]), 2)
+        self.assertIn("0 passed", output.getvalue())
+        self.assertIn("lint", output.getvalue())
+        self.assertNotIn("--all", output.getvalue())
 
     def test_offline_diff_matches_readme_and_both_launchers(self):
         summary = self.run_offline("diff", "--demo", expected=2).strip()
