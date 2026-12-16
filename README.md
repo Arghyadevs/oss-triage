@@ -4,7 +4,13 @@
 
 [Try the browser demo](https://larryhu0217.github.io/LarryHu0217/oss-triage/) · [Run the CLI offline](#try-it-offline) · [Share a result](https://github.com/LarryHu0217/oss-triage/issues/1)
 
-Open **example/factories #81** in the demo queue. The checks are green, but the branch conflicts with `main`. Under **Next steps**, you’ll see **Resolve merge conflicts**. Rerunning CI won’t fix that.
+[![Fictional demo queue. example/factories #81 has 28 passing checks and a merge conflict.](triage-queue.png)](https://larryhu0217.github.io/LarryHu0217/oss-triage/)
+
+| Before · checks alone | After · open example/factories #81 in the demo |
+| --- | --- |
+| 28/28 passed. Should I rerun CI? | **Merge conflict.** The first step is **Resolve merge conflicts** with `main`. Rerunning CI won’t fix this. |
+
+[See three real PR reviews](CASES.md) · Prometheus, HTTPie and Black
 
 | What you want to do | Where to start |
 | --- | --- |
@@ -27,6 +33,18 @@ python3 -IB pr_checks.py --demo
 ```
 
 The demo exits **2** on purpose. Resolve the conflict first. Someone has already requested a review.
+
+If this helped you decide what to do next, [star oss-triage on GitHub](https://github.com/LarryHu0217/oss-triage) so you can find it again.
+
+### Install the CLI in one line
+
+From the extracted folder on macOS or Linux, run
+
+```sh
+python3 -IB install.py
+```
+
+This writes a standalone `~/.local/bin/oss-triage` without downloading packages or replacing an existing command. Try `~/.local/bin/oss-triage --demo` from any folder. [Choose a different directory or use the older command](USAGE.md#run-anywhere).
 
 ## A real PR with green checks
 

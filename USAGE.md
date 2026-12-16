@@ -236,10 +236,18 @@ contain private repository names, PR titles, issue links and job labels.
 
 ## Run anywhere
 
-Keep the launchers and `pr_checks.py` together. For this terminal session
-only, run `export PATH="$PWD:$PATH"` from the extracted directory. Alternatively,
-`make install-local` creates a standalone copy in `~/.local/bin` and refuses to
-replace an existing path. Add that directory to your PATH if you use the copy.
+For a temporary setup, keep the launchers and `pr_checks.py` together and run
+`export PATH="$PWD:$PATH"` from the extracted directory.
+
+On macOS and Linux, `python3 -IB install.py` copies the CLI to
+`~/.local/bin/oss-triage`. The command uses `python3` on your PATH. Add
+`~/.local/bin` to PATH or call the command by its full path. For the older
+`oss-triage-checks` name, use `make install-local`.
+
+Both methods refuse to replace existing files or symlinks. To try a newer
+version alongside yours, use `python3 -IB install.py --bin-dir "$HOME/triage-preview"`
+and run `"$HOME/triage-preview/oss-triage" --version`. The destination must support
+hard links. You can always run `python3 -IB pr_checks.py` from the extracted folder.
 The demo and unit tests require only Python. Live queries also need `gh`.
 
 ```sh

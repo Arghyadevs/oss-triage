@@ -123,7 +123,8 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(archive.read(path), (ROOT / relative).read_bytes())
                 self.assertEqual(bool(path.external_attr >> 16 & 0o111),
                                  relative in {"oss-triage", "oss-triage-checks"})
-            for name in ("LICENSE", "pr_checks.py", "README.md", "build_release.py", "test_queue.py"):
+            for name in ("LICENSE", "pr_checks.py", "README.md", "build_release.py", "test_queue.py",
+                         "install.py", "test_install.py", "triage-queue.png", "CASES.md"):
                 self.assertIn(prefix + name, files)
             with tempfile.TemporaryDirectory() as folder:
                 archive.extractall(folder)
